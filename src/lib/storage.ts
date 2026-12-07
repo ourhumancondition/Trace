@@ -22,7 +22,8 @@ interface WireTraceDB extends DBSchema {
 
 const DB_NAME = 'wiretrace-db';
 const DB_VERSION = 1;
-const SETTINGS_KEY = 'wiretrace-settings-v1';
+const SETTINGS_KEY = 'wiretrace-settings-v2';
+const LEGACY_SETTINGS_KEY = 'wiretrace-settings-v1';
 
 let dbPromise: Promise<IDBPDatabase<WireTraceDB>> | null = null;
 
@@ -87,15 +88,33 @@ export function loadSettings(): AppSettings {
   const envKey = (import.meta.env.VITE_GEMINI_API_KEY as string | undefined) || '';
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
-    if (!raw) {
-      return { ...DEFAULT_SETTINGS, geminiApiKey: envKey };
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<AppSettings>;
+      return {
+        ...DEFAULT_SETTINGS,
+        ...parsed,
+        geminiApiKey: parsed.geminiApiKey || envKey,
+        geminiModel: parsed.geminiModel || DEFAULT_SETTINGS.geminiModel,
+      };
     }
-    const parsed = JSON.parse(raw) as Partial<AppSettings>;
-    return {
-      ...DEFAULT_SETTINGS,
-      ...parsed,
-      geminiApiKey: parsed.geminiApiKey || envKey,
-    };
+
+    // Migrate API key & toggles from v1 while upgrading default model to gemini-3.5-flash-lite
+    const legacyRaw = localStorage.getItem(LEGACY_SETTINGS_KEY);
+    if (legacyRaw) {
+      const legacy = JSON.parse(legacyRaw) as Partial<AppSettings>;
+      const migrated: AppSettings = {
+        ...DEFAULT_SETTINGS,
+        geminiApiKey: legacy.geminiApiKey || envKey,
+        forceOffline: legacy.forceOffline ?? DEFAULT_SETTINGS.forceOffline,
+        autoCacheAiResults:
+          legacy.autoCacheAiResults ?? DEFAULT_SETTINGS.autoCacheAiResults,
+        geminiModel: DEFAULT_SETTINGS.geminiModel,
+      };
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(migrated));
+      return migrated;
+    }
+
+    return { ...DEFAULT_SETTINGS, geminiApiKey: envKey };
   } catch {
     return { ...DEFAULT_SETTINGS, geminiApiKey: envKey };
   }

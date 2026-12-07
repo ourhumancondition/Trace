@@ -165,14 +165,14 @@ export interface SchematicProject {
 
 export interface AppSettings {
   geminiApiKey: string;
-  geminiModel: 'gemini-2.5-flash' | 'gemini-2.5-pro' | 'gemini-2.5-flash-lite';
+  geminiModel: string;
   forceOffline: boolean;
   autoCacheAiResults: boolean;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
   geminiApiKey: '',
-  geminiModel: 'gemini-2.5-flash',
+  geminiModel: 'gemini-3.5-flash-lite',
   forceOffline: false,
   autoCacheAiResults: true,
 };

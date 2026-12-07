@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Check,
   ExternalLink,
@@ -27,6 +27,10 @@ export function SettingsModal({
 }: SettingsModalProps) {
   const [draft, setDraft] = useState<AppSettings>(settings);
   const [showKey, setShowKey] = useState(false);
+
+  useEffect(() => {
+    if (open) setDraft(settings);
+  }, [open, settings]);
 
   if (!open) return null;
 
@@ -106,22 +110,27 @@ export function SettingsModal({
             <label className="block text-xs font-semibold uppercase tracking-wider text-slate-300">
               Gemini Model
             </label>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               {[
                 {
-                  id: 'gemini-2.5-flash' as const,
-                  name: '2.5 Flash',
-                  desc: 'Fast & accurate (Recommended)',
+                  id: 'gemini-3.5-flash-lite',
+                  name: '3.5 Flash-Lite',
+                  desc: 'Recommended · Fast & high quota',
                 },
                 {
-                  id: 'gemini-2.5-pro' as const,
+                  id: 'gemini-3.1-flash-lite',
+                  name: '3.1 Flash-Lite',
+                  desc: 'Lightweight multimodal',
+                },
+                {
+                  id: 'gemini-2.5-flash',
+                  name: '2.5 Flash',
+                  desc: 'Balanced legacy model',
+                },
+                {
+                  id: 'gemini-2.5-pro',
                   name: '2.5 Pro',
                   desc: 'Dense multi-sheet schematics',
-                },
-                {
-                  id: 'gemini-2.5-flash-lite' as const,
-                  name: '2.5 Flash-Lite',
-                  desc: 'Fastest / lowest cost',
                 },
               ].map((m) => (
                 <button
@@ -138,6 +147,21 @@ export function SettingsModal({
                   <div className="mt-0.5 text-[10px] text-slate-400">{m.desc}</div>
                 </button>
               ))}
+            </div>
+
+            <div className="pt-1">
+              <label className="block text-[11px] text-slate-400 mb-1">
+                Active Model ID (editable for custom / newer Gemini models)
+              </label>
+              <input
+                type="text"
+                value={draft.geminiModel}
+                onChange={(e) =>
+                  setDraft({ ...draft, geminiModel: e.target.value.trim() })
+                }
+                placeholder="gemini-3.5-flash-lite"
+                className="w-full rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 font-mono text-xs text-slate-200 focus:border-amber-500/70 focus:outline-none"
+              />
             </div>
           </div>
 
