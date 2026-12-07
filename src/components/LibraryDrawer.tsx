@@ -11,13 +11,14 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type { CloudStatus, SchematicProject } from '../types/schematic';
+import type { PocketBaseStatus } from '../lib/pocketbaseClient';
+import type { SchematicProject } from '../types/schematic';
 
 interface LibraryDrawerProps {
   open: boolean;
   projects: SchematicProject[];
   activeProjectId: string | null;
-  cloudStatus: CloudStatus;
+  pbStatus: PocketBaseStatus;
   isUploading: boolean;
   uploadStatus: string;
   isSyncingCloud: boolean;
@@ -39,7 +40,7 @@ export function LibraryDrawer({
   open,
   projects,
   activeProjectId,
-  cloudStatus,
+  pbStatus,
   isUploading,
   uploadStatus,
   isSyncingCloud,
@@ -75,17 +76,17 @@ export function LibraryDrawer({
               Schematic Library
             </h2>
             <p className="text-xs text-slate-400">
-              {cloudStatus.hasBlobStorage
-                ? 'Synced for everyone + cached locally offline'
+              {pbStatus.collectionsReady
+                ? 'Synced with PocketBase + cached locally offline'
                 : 'Stored locally on your device for offline access'}
             </p>
           </div>
           <div className="flex items-center gap-1.5">
-            {cloudStatus.hasBlobStorage && (
+            {pbStatus.reachable && (
               <button
                 onClick={onRefreshCloud}
                 disabled={isSyncingCloud}
-                title="Refresh shared schematics"
+                title="Sync schematics & wire_traces from PocketBase"
                 className="rounded-lg border border-slate-800 bg-slate-900 p-1.5 text-cyan-400 hover:text-cyan-300 disabled:opacity-50 cursor-pointer"
               >
                 <RefreshCw

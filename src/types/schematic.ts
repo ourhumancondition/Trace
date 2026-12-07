@@ -169,8 +169,10 @@ export interface SchematicProject {
   chatHistory: TraceAnswer[];
   isScannedPdf: boolean;
   aiIndexedAt?: number;
-  /** True when synced to shared cloud library for everyone */
+  /** True when synced to PocketBase for everyone */
   isShared?: boolean;
+  /** Direct PocketBase file download URL when remoteOnly is true */
+  remotePdfUrl?: string;
   /** True when the PDF binary is not yet cached locally in IndexedDB (tap to download & cache offline) */
   remoteOnly?: boolean;
 }

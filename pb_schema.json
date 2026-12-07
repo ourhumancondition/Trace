@@ -1,0 +1,484 @@
+[
+  {
+    "id": "pbc_wiretrace_settings",
+    "name": "app_settings",
+    "type": "base",
+    "system": false,
+    "listRule": "",
+    "viewRule": "",
+    "createRule": "",
+    "updateRule": "",
+    "deleteRule": null,
+    "fields": [
+      {
+        "autogeneratePattern": "[a-z0-9]{15}",
+        "hidden": false,
+        "id": "text3208210256",
+        "max": 15,
+        "min": 15,
+        "name": "id",
+        "pattern": "^[a-z0-9]+$",
+        "presentable": false,
+        "primaryKey": true,
+        "required": true,
+        "system": true,
+        "type": "text"
+      },
+      {
+        "hidden": false,
+        "id": "text_wt_key",
+        "max": 64,
+        "min": 1,
+        "name": "key",
+        "presentable": true,
+        "required": true,
+        "system": false,
+        "type": "text"
+      },
+      {
+        "hidden": false,
+        "id": "text_wt_gemini_key",
+        "max": 256,
+        "min": 0,
+        "name": "gemini_api_key",
+        "presentable": false,
+        "required": false,
+        "system": false,
+        "type": "text"
+      },
+      {
+        "hidden": false,
+        "id": "text_wt_gemini_model",
+        "max": 128,
+        "min": 0,
+        "name": "gemini_model",
+        "presentable": false,
+        "required": false,
+        "system": false,
+        "type": "text"
+      }
+    ],
+    "indexes": [
+      "CREATE UNIQUE INDEX idx_app_settings_key ON app_settings (key)"
+    ]
+  },
+  {
+    "id": "pbc_wiretrace_schematics",
+    "name": "schematics",
+    "type": "base",
+    "system": false,
+    "listRule": "",
+    "viewRule": "",
+    "createRule": "",
+    "updateRule": "",
+    "deleteRule": "",
+    "fields": [
+      {
+        "autogeneratePattern": "[a-z0-9]{15}",
+        "hidden": false,
+        "id": "text3208210257",
+        "max": 15,
+        "min": 15,
+        "name": "id",
+        "pattern": "^[a-z0-9]+$",
+        "presentable": false,
+        "primaryKey": true,
+        "required": true,
+        "system": true,
+        "type": "text"
+      },
+      {
+        "hidden": false,
+        "id": "text_sch_client_id",
+        "max": 128,
+        "min": 1,
+        "name": "client_id",
+        "presentable": false,
+        "required": true,
+        "system": false,
+        "type": "text"
+      },
+      {
+        "hidden": false,
+        "id": "text_sch_name",
+        "max": 255,
+        "min": 1,
+        "name": "name",
+        "presentable": true,
+        "required": true,
+        "system": false,
+        "type": "text"
+      },
+      {
+        "hidden": false,
+        "id": "text_sch_filename",
+        "max": 255,
+        "min": 0,
+        "name": "file_name",
+        "presentable": false,
+        "required": false,
+        "system": false,
+        "type": "text"
+      },
+      {
+        "hidden": false,
+        "id": "num_sch_filesize",
+        "name": "file_size",
+        "onlyInt": true,
+        "presentable": false,
+        "required": false,
+        "system": false,
+        "type": "number"
+      },
+      {
+        "hidden": false,
+        "id": "num_sch_pagecount",
+        "name": "page_count",
+        "onlyInt": true,
+        "presentable": false,
+        "required": false,
+        "system": false,
+        "type": "number"
+      },
+      {
+        "hidden": false,
+        "id": "file_sch_pdf",
+        "maxSelect": 1,
+        "maxSize": 157286400,
+        "mimeTypes": [
+          "application/pdf"
+        ],
+        "name": "pdf_file",
+        "presentable": false,
+        "protected": false,
+        "required": false,
+        "system": false,
+        "thumbs": [],
+        "type": "file"
+      },
+      {
+        "hidden": false,
+        "id": "text_sch_job_num",
+        "max": 128,
+        "min": 0,
+        "name": "job_number",
+        "presentable": false,
+        "required": false,
+        "system": false,
+        "type": "text"
+      },
+      {
+        "hidden": false,
+        "id": "text_sch_customer",
+        "max": 128,
+        "min": 0,
+        "name": "customer",
+        "presentable": false,
+        "required": false,
+        "system": false,
+        "type": "text"
+      },
+      {
+        "hidden": false,
+        "id": "text_sch_project_name",
+        "max": 255,
+        "min": 0,
+        "name": "project_name",
+        "presentable": false,
+        "required": false,
+        "system": false,
+        "type": "text"
+      },
+      {
+        "hidden": false,
+        "id": "text_sch_model",
+        "max": 128,
+        "min": 0,
+        "name": "model",
+        "presentable": false,
+        "required": false,
+        "system": false,
+        "type": "text"
+      },
+      {
+        "hidden": false,
+        "id": "text_sch_voltage",
+        "max": 128,
+        "min": 0,
+        "name": "voltage",
+        "presentable": false,
+        "required": false,
+        "system": false,
+        "type": "text"
+      },
+      {
+        "hidden": false,
+        "id": "bool_sch_scanned",
+        "name": "is_scanned",
+        "presentable": false,
+        "required": false,
+        "system": false,
+        "type": "bool"
+      },
+      {
+        "hidden": false,
+        "id": "bool_sch_eplan",
+        "name": "is_eplan",
+        "presentable": false,
+        "required": false,
+        "system": false,
+        "type": "bool"
+      },
+      {
+        "hidden": false,
+        "id": "num_sch_ai_indexed",
+        "name": "ai_indexed_at",
+        "onlyInt": true,
+        "presentable": false,
+        "required": false,
+        "system": false,
+        "type": "number"
+      }
+    ],
+    "indexes": [
+      "CREATE UNIQUE INDEX idx_schematics_client_id ON schematics (client_id)"
+    ]
+  },
+  {
+    "id": "pbc_wiretrace_traces",
+    "name": "wire_traces",
+    "type": "base",
+    "system": false,
+    "listRule": "",
+    "viewRule": "",
+    "createRule": "",
+    "updateRule": "",
+    "deleteRule": "",
+    "fields": [
+      {
+        "autogeneratePattern": "[a-z0-9]{15}",
+        "hidden": false,
+        "id": "text3208210258",
+        "max": 15,
+        "min": 15,
+        "name": "id",
+        "pattern": "^[a-z0-9]+$",
+        "presentable": false,
+        "primaryKey": true,
+        "required": true,
+        "system": true,
+        "type": "text"
+      },
+      {
+        "hidden": false,
+        "id": "text_wt_sch_id",
+        "max": 128,
+        "min": 1,
+        "name": "schematic_id",
+        "presentable": false,
+        "required": true,
+        "system": false,
+        "type": "text"
+      },
+      {
+        "hidden": false,
+        "id": "text_wt_dedupe",
+        "max": 255,
+        "min": 1,
+        "name": "dedupe_key",
+        "presentable": false,
+        "required": true,
+        "system": false,
+        "type": "text"
+      },
+      {
+        "hidden": false,
+        "id": "text_wt_source",
+        "max": 255,
+        "min": 1,
+        "name": "source",
+        "presentable": true,
+        "required": true,
+        "system": false,
+        "type": "text"
+      },
+      {
+        "hidden": false,
+        "id": "text_wt_dest",
+        "max": 255,
+        "min": 1,
+        "name": "destination",
+        "presentable": true,
+        "required": true,
+        "system": false,
+        "type": "text"
+      },
+      {
+        "hidden": false,
+        "id": "text_wt_wire_tag",
+        "max": 64,
+        "min": 0,
+        "name": "wire_tag",
+        "presentable": false,
+        "required": false,
+        "system": false,
+        "type": "text"
+      },
+      {
+        "hidden": false,
+        "id": "text_wt_wire_spec",
+        "max": 128,
+        "min": 0,
+        "name": "wire_spec",
+        "presentable": false,
+        "required": false,
+        "system": false,
+        "type": "text"
+      },
+      {
+        "hidden": false,
+        "id": "text_wt_signal",
+        "max": 128,
+        "min": 0,
+        "name": "signal_name",
+        "presentable": false,
+        "required": false,
+        "system": false,
+        "type": "text"
+      },
+      {
+        "hidden": false,
+        "id": "text_wt_desc",
+        "max": 512,
+        "min": 0,
+        "name": "description",
+        "presentable": false,
+        "required": false,
+        "system": false,
+        "type": "text"
+      },
+      {
+        "hidden": false,
+        "id": "text_wt_enc_path",
+        "max": 255,
+        "min": 0,
+        "name": "enclosure_path",
+        "presentable": false,
+        "required": false,
+        "system": false,
+        "type": "text"
+      },
+      {
+        "hidden": false,
+        "id": "json_wt_hops",
+        "maxSize": 65536,
+        "name": "hops",
+        "presentable": false,
+        "required": false,
+        "system": false,
+        "type": "json"
+      },
+      {
+        "hidden": false,
+        "id": "json_wt_pages",
+        "maxSize": 16384,
+        "name": "pages",
+        "presentable": false,
+        "required": false,
+        "system": false,
+        "type": "json"
+      },
+      {
+        "hidden": false,
+        "id": "json_wt_sheet_refs",
+        "maxSize": 32768,
+        "name": "sheet_refs",
+        "presentable": false,
+        "required": false,
+        "system": false,
+        "type": "json"
+      },
+      {
+        "hidden": false,
+        "id": "text_wt_zone",
+        "max": 128,
+        "min": 0,
+        "name": "zone",
+        "presentable": false,
+        "required": false,
+        "system": false,
+        "type": "text"
+      },
+      {
+        "hidden": false,
+        "id": "text_wt_notes",
+        "max": 1000,
+        "min": 0,
+        "name": "notes",
+        "presentable": false,
+        "required": false,
+        "system": false,
+        "type": "text"
+      },
+      {
+        "hidden": false,
+        "id": "text_wt_confidence",
+        "max": 16,
+        "min": 0,
+        "name": "confidence",
+        "presentable": false,
+        "required": false,
+        "system": false,
+        "type": "text"
+      },
+      {
+        "hidden": false,
+        "id": "text_wt_origin",
+        "max": 32,
+        "min": 0,
+        "name": "origin",
+        "presentable": false,
+        "required": false,
+        "system": false,
+        "type": "text"
+      },
+      {
+        "hidden": false,
+        "id": "text_wt_question",
+        "max": 512,
+        "min": 0,
+        "name": "question",
+        "presentable": false,
+        "required": false,
+        "system": false,
+        "type": "text"
+      },
+      {
+        "hidden": false,
+        "id": "text_wt_searched_term",
+        "max": 128,
+        "min": 0,
+        "name": "searched_term",
+        "presentable": false,
+        "required": false,
+        "system": false,
+        "type": "text"
+      },
+      {
+        "hidden": false,
+        "id": "text_wt_model_used",
+        "max": 64,
+        "min": 0,
+        "name": "model_used",
+        "presentable": false,
+        "required": false,
+        "system": false,
+        "type": "text"
+      }
+    ],
+    "indexes": [
+      "CREATE UNIQUE INDEX idx_wire_traces_dedupe ON wire_traces (dedupe_key)",
+      "CREATE INDEX idx_wire_traces_schematic ON wire_traces (schematic_id)"
+    ]
+  }
+]

@@ -17,17 +17,6 @@ import { QueryPanel } from './components/QueryPanel';
 import { SettingsModal } from './components/SettingsModal';
 import { WireIndexPanel } from './components/WireIndexPanel';
 import {
-  deleteSharedSchematic,
-  downloadSharedSchematicPdf,
-  fetchCloudStatus,
-  fetchSharedSchematics,
-  OFFLINE_CLOUD_STATUS,
-  saveSharedCloudConfig,
-  saveSharedSchematicMeta,
-  uploadSharedSchematicPdf,
-  type SharedSchematicSummary,
-} from './lib/cloudApi';
-import {
   buildEplanIndex,
   buildEplanWireSchedule,
   extractCoverJobMetadata,
@@ -47,6 +36,17 @@ import {
   loadPdfDocument,
   type LoadedPdf,
 } from './lib/pdfEngine';
+import {
+  checkPocketBaseAndLoadSettings,
+  deletePocketBaseSchematic,
+  downloadPocketBasePdf,
+  fetchAllFromPocketBase,
+  OFFLINE_PB_STATUS,
+  savePocketBaseSettings,
+  saveWireTracesToPocketBase,
+  upsertPocketBaseSchematic,
+  type PocketBaseStatus,
+} from './lib/pocketbaseClient';
 import { generateSampleSchematicPdf } from './lib/samplePdfGenerator';
 import {
   deleteProject,
@@ -58,7 +58,6 @@ import {
 } from './lib/storage';
 import type {
   AppSettings,
-  CloudStatus,
   HighlightBox,
   SchematicProject,
   WireConnection,
@@ -91,7 +90,7 @@ function mergeWireConnections(
 
 export default function App() {
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
-  const [cloudStatus, setCloudStatus] = useState<CloudStatus>(OFFLINE_CLOUD_STATUS);
+  const [pbStatus, setPbStatus] = useState<PocketBaseStatus>(OFFLINE_PB_STATUS);
   const [isSyncingCloud, setIsSyncingCloud] = useState(false);
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
@@ -153,12 +152,12 @@ export default function App() {
     try {
       let pdfBytes = await getProjectPdf(project.id);
 
-      // If this is a shared schematic not yet downloaded to this device, fetch & cache it locally for offline use!
-      if (!pdfBytes && project.isShared) {
+      // If this is a PocketBase shared schematic not yet cached on this device, download & index it for offline use!
+      if (!pdfBytes && project.isShared && project.remotePdfUrl) {
         setIsUploading(true);
-        setUploadStatus(`Downloading "${project.name}" from shared library…`);
+        setUploadStatus(`Downloading "${project.name}" from PocketBase…`);
         try {
-          pdfBytes = await downloadSharedSchematicPdf(project.id);
+          pdfBytes = await downloadPocketBasePdf(project.remotePdfUrl);
           const pdfDoc = await loadPdfDocument(pdfBytes);
           const { pages, isScannedPdf } = await indexPdfDocument(
             pdfDoc,
@@ -229,68 +228,84 @@ export default function App() {
     }
   }, []);
 
-  const syncWithCloud = useCallback(
+  const syncWithPocketBase = useCallback(
     async (localList: SchematicProject[], autoOpenFirst = false) => {
       setIsSyncingCloud(true);
       try {
-        const status = await fetchCloudStatus();
-        setCloudStatus(status);
+        const status = await checkPocketBaseAndLoadSettings();
+        setPbStatus(status);
 
-        if (status.cloudEnabled && status.geminiModel) {
+        // Apply shared API key & model from PocketBase so everyone gets it automatically
+        if (status.collectionsReady && (status.sharedApiKey || status.sharedModel)) {
           setSettings((prev) => {
-            if (prev.geminiModel === status.geminiModel) return prev;
-            const synced = { ...prev, geminiModel: status.geminiModel };
+            const nextKey = status.sharedApiKey || prev.geminiApiKey;
+            const nextModel = status.sharedModel || prev.geminiModel;
+            if (prev.geminiApiKey === nextKey && prev.geminiModel === nextModel) {
+              return prev;
+            }
+            const synced = {
+              ...prev,
+              geminiApiKey: nextKey,
+              geminiModel: nextModel,
+            };
             saveSettings(synced);
             return synced;
           });
         }
 
-        if (!status.hasBlobStorage) return;
+        if (!status.collectionsReady) return;
 
-        const remoteList: SharedSchematicSummary[] = await fetchSharedSchematics();
-        if (remoteList.length === 0) return;
+        const { schematics: remoteSchematics, totalTraceRows } =
+          await fetchAllFromPocketBase();
+        setPbStatus((prev) => ({ ...prev, traceRowCount: totalTraceRows }));
+
+        if (remoteSchematics.length === 0) return;
 
         const localById = new Map(localList.map((p) => [p.id, p]));
         const merged: SchematicProject[] = [];
 
-        // Include all remote shared schematics first (merging with local IndexedDB cache when present)
-        for (const r of remoteList) {
-          const local = localById.get(r.id);
+        for (const r of remoteSchematics) {
+          const rec = r.record;
+          const local = localById.get(rec.client_id);
           if (local) {
-            localById.delete(r.id);
+            localById.delete(rec.client_id);
             const combinedConns = mergeWireConnections(
               local.cachedConnections,
-              r.cachedConnections || []
+              r.traces
             );
-            merged.push({
+            const updatedLocal: SchematicProject = {
               ...local,
               cachedConnections: combinedConns,
-              aiIndexedAt: r.aiIndexedAt || local.aiIndexedAt,
+              aiIndexedAt: rec.ai_indexed_at || local.aiIndexedAt,
               isShared: true,
+              remotePdfUrl: r.pdfUrl || local.remotePdfUrl,
               remoteOnly: false,
-            });
+            };
+            // Persist synced wire_traces from PocketBase straight into IndexedDB for offline field use!
+            await saveProject(updatedLocal);
+            merged.push(updatedLocal);
           } else {
             merged.push({
-              id: r.id,
-              name: r.name,
-              fileName: r.fileName,
-              fileSize: r.fileSize,
-              pageCount: r.pageCount,
-              uploadedAt: r.uploadedAt,
-              lastOpenedAt: r.lastOpenedAt || r.uploadedAt,
+              id: rec.client_id,
+              name: rec.name,
+              fileName: rec.file_name || `${rec.name}.pdf`,
+              fileSize: rec.file_size || 0,
+              pageCount: rec.page_count || 1,
+              uploadedAt: rec.created ? Date.parse(rec.created) : Date.now(),
+              lastOpenedAt: rec.updated ? Date.parse(rec.updated) : Date.now(),
               job: r.job,
               pages: [],
-              cachedConnections: r.cachedConnections || [],
+              cachedConnections: r.traces,
               chatHistory: [],
-              isScannedPdf: r.isScannedPdf,
-              aiIndexedAt: r.aiIndexedAt,
+              isScannedPdf: Boolean(rec.is_scanned),
+              aiIndexedAt: rec.ai_indexed_at || undefined,
               isShared: true,
+              remotePdfUrl: r.pdfUrl,
               remoteOnly: true,
             });
           }
         }
 
-        // Keep any purely local schematics (e.g. uploaded while offline)
         for (const leftover of localById.values()) {
           merged.push(leftover);
         }
@@ -298,9 +313,18 @@ export default function App() {
         merged.sort((a, b) => (b.lastOpenedAt || 0) - (a.lastOpenedAt || 0));
         setProjects(merged);
 
+        // Keep activeProject's cachedConnections refreshed with newly synced PocketBase wire_traces
+        setActiveProject((cur) => {
+          if (!cur) return cur;
+          const refreshed = merged.find((m) => m.id === cur.id);
+          return refreshed ? { ...cur, cachedConnections: refreshed.cachedConnections, isShared: refreshed.isShared } : cur;
+        });
+
         if (autoOpenFirst && localList.length === 0 && merged.length > 0) {
           await openProjectById(merged[0]);
         }
+      } catch (err) {
+        console.warn('PocketBase sync warning:', err);
       } finally {
         setIsSyncingCloud(false);
       }
@@ -308,7 +332,7 @@ export default function App() {
     [openProjectById]
   );
 
-  // Load saved library from IndexedDB on boot, then sync shared cloud library if online
+  // Load saved library from IndexedDB on boot, then sync PocketBase (app_settings, schematics, wire_traces)
   useEffect(() => {
     const boot = async () => {
       const saved = await listProjects();
@@ -316,10 +340,10 @@ export default function App() {
       if (saved.length > 0) {
         await openProjectById(saved[0]);
       }
-      await syncWithCloud(saved, true);
+      await syncWithPocketBase(saved, true);
     };
     void boot();
-  }, [openProjectById, syncWithCloud]);
+  }, [openProjectById, syncWithPocketBase]);
 
   const persistProject = useCallback(
     async (updated: SchematicProject, pdfData?: ArrayBuffer) => {
@@ -386,16 +410,30 @@ export default function App() {
       setHighlights([]);
       await persistProject(newProject, buffer);
 
-      // Upload PDF + metadata to shared cloud storage so everyone visiting the URL sees it!
-      if (syncToSharedCloud && isOnline && cloudStatus.hasBlobStorage) {
-        setUploadStatus('Syncing PDF to shared library for everyone…');
+      // Upload PDF + metadata + initial wire table to PocketBase so everyone sees it & syncs offline!
+      if (syncToSharedCloud && isOnline && pbStatus.collectionsReady) {
+        setUploadStatus('Uploading PDF & wire table to PocketBase…');
         try {
-          await uploadSharedSchematicPdf(newProject.id, buffer);
+          await upsertPocketBaseSchematic(newProject, buffer);
           newProject = { ...newProject, isShared: true };
-          await saveSharedSchematicMeta(newProject);
           await persistProject(newProject);
-        } catch (cloudErr) {
-          console.warn('Shared cloud upload failed (kept locally):', cloudErr);
+          if (newProject.cachedConnections.length > 0) {
+            void saveWireTracesToPocketBase({
+              schematicId: newProject.id,
+              connections: newProject.cachedConnections.slice(0, 250),
+            })
+              .then((n) => {
+                if (n > 0) {
+                  setPbStatus((prev) => ({
+                    ...prev,
+                    traceRowCount: prev.traceRowCount + n,
+                  }));
+                }
+              })
+              .catch(() => undefined);
+          }
+        } catch (pbErr) {
+          console.warn('PocketBase upload failed (kept locally):', pbErr);
         }
       }
 
@@ -436,9 +474,9 @@ export default function App() {
   const handleDeleteProject = async (id: string) => {
     const target = projects.find((p) => p.id === id);
     await deleteProject(id);
-    if (target?.isShared && isOnline && cloudStatus.hasBlobStorage) {
-      void deleteSharedSchematic(id).catch((err) =>
-        console.warn('Failed to delete shared schematic:', err)
+    if (target?.isShared && isOnline && pbStatus.collectionsReady) {
+      void deletePocketBaseSchematic(id).catch((err) =>
+        console.warn('Failed to delete PocketBase schematic:', err)
       );
     }
     const remaining = projects.filter((p) => p.id !== id);
@@ -468,12 +506,11 @@ export default function App() {
         pdfData: activePdfBytesRef.current,
         question,
         settings,
-        useSharedKey: cloudStatus.hasSharedKey,
+        useSharedKey: false,
         onStatus: setTraceStatus,
       });
 
       let updatedConnections = activeProject.cachedConnections;
-      let connectionsChanged = false;
       if (
         settings.autoCacheAiResults &&
         answer.engine === 'gemini' &&
@@ -483,7 +520,6 @@ export default function App() {
           activeProject.cachedConnections,
           answer.connections
         );
-        connectionsChanged = true;
       }
 
       const updated: SchematicProject = {
@@ -495,8 +531,30 @@ export default function App() {
 
       await persistProject(updated);
 
-      if (connectionsChanged && updated.isShared && isOnline && cloudStatus.hasBlobStorage) {
-        void saveSharedSchematicMeta(updated).catch(() => undefined);
+      // Write every AI search discovery into PocketBase `wire_traces` table so all devices sync & use offline!
+      if (
+        settings.autoCacheAiResults &&
+        answer.engine === 'gemini' &&
+        answer.connections.length > 0 &&
+        isOnline &&
+        pbStatus.collectionsReady
+      ) {
+        void saveWireTracesToPocketBase({
+          schematicId: updated.id,
+          connections: answer.connections,
+          question: answer.question,
+          searchedTerm: answer.searchedTerm,
+          modelUsed: answer.modelUsed,
+        })
+          .then((n) => {
+            if (n > 0) {
+              setPbStatus((prev) => ({
+                ...prev,
+                traceRowCount: prev.traceRowCount + n,
+              }));
+            }
+          })
+          .catch((err) => console.warn('Failed to write AI trace to PocketBase:', err));
       }
 
       if (answer.highlights.length > 0) {
@@ -553,7 +611,7 @@ export default function App() {
         pdfDoc: activePdfDoc,
         pdfData: activePdfBytesRef.current,
         settings,
-        useSharedKey: cloudStatus.hasSharedKey,
+        useSharedKey: false,
         onStatus: setPreIndexStatus,
       });
 
@@ -568,8 +626,24 @@ export default function App() {
       };
       await persistProject(updated);
 
-      if (updated.isShared && isOnline && cloudStatus.hasBlobStorage) {
-        void saveSharedSchematicMeta(updated).catch(() => undefined);
+      if (isOnline && pbStatus.collectionsReady && extracted.length > 0) {
+        setPreIndexStatus('Saving pre-indexed wires to PocketBase…');
+        try {
+          const saved = await saveWireTracesToPocketBase({
+            schematicId: updated.id,
+            connections: extracted,
+            modelUsed: settings.geminiModel,
+          });
+          if (updated.isShared) {
+            await upsertPocketBaseSchematic(updated);
+          }
+          setPbStatus((prev) => ({
+            ...prev,
+            traceRowCount: prev.traceRowCount + saved,
+          }));
+        } catch (err) {
+          console.warn('PocketBase pre-index sync failed:', err);
+        }
       }
     } catch (err) {
       alert(err instanceof Error ? err.message : 'Gemini pre-indexing failed.');
@@ -646,20 +720,20 @@ export default function App() {
     saveSettings(next);
   };
 
-  const handleSaveSharedConfig = async (params: {
+  const handleSaveToPocketBase = async (params: {
     geminiApiKey?: string;
     geminiModel: string;
-    clearKey?: boolean;
   }) => {
-    const res = await saveSharedCloudConfig(params);
+    const res = await savePocketBaseSettings(params);
     if (res.ok) {
-      setCloudStatus((prev) => ({
+      setPbStatus((prev) => ({
         ...prev,
-        hasSharedKey: res.hasSharedKey,
-        geminiModel: res.geminiModel,
+        hasSharedKey: Boolean(params.geminiApiKey || prev.hasSharedKey),
+        sharedApiKey: params.geminiApiKey || prev.sharedApiKey,
+        sharedModel: params.geminiModel,
       }));
     }
-    return { ok: res.ok, error: res.error };
+    return res;
   };
 
   const handleToggleForceOffline = () => {
@@ -690,7 +764,7 @@ export default function App() {
         project={activeProject}
         projectCount={projects.length}
         isOnline={isOnline}
-        cloudStatus={cloudStatus}
+        pbStatus={pbStatus}
         settings={settings}
         canInstallPwa={!!installPrompt}
         onInstallPwa={() => void handleInstallPwa()}
@@ -882,7 +956,7 @@ export default function App() {
                   project={activeProject}
                   isOnline={isOnline}
                   hasApiKey={
-                    cloudStatus.hasSharedKey ||
+                    pbStatus.hasSharedKey ||
                     settings.geminiApiKey.trim().length > 0
                   }
                   isPreIndexing={isPreIndexing}
@@ -941,14 +1015,14 @@ export default function App() {
         open={libraryOpen}
         projects={projects}
         activeProjectId={activeProject?.id || null}
-        cloudStatus={cloudStatus}
+        pbStatus={pbStatus}
         isUploading={isUploading}
         uploadStatus={uploadStatus}
         isSyncingCloud={isSyncingCloud}
         onClose={() => setLibraryOpen(false)}
         onUploadFile={handleUploadFile}
         onLoadSample={handleLoadSample}
-        onRefreshCloud={() => void syncWithCloud(projects, false)}
+        onRefreshCloud={() => void syncWithPocketBase(projects, false)}
         onSelectProject={(id) => {
           const found = projects.find((p) => p.id === id);
           if (found) void openProjectById(found);
@@ -959,9 +1033,10 @@ export default function App() {
       <SettingsModal
         open={settingsOpen}
         settings={settings}
-        cloudStatus={cloudStatus}
+        pbStatus={pbStatus}
         onSaveLocal={handleSaveSettings}
-        onSaveShared={handleSaveSharedConfig}
+        onSaveToPocketBase={handleSaveToPocketBase}
+        onRefreshPocketBase={() => syncWithPocketBase(projects, false)}
         onClose={() => setSettingsOpen(false)}
       />
     </div>

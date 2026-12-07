@@ -7,13 +7,14 @@ import {
   WifiOff,
   Download,
 } from 'lucide-react';
-import type { AppSettings, CloudStatus, SchematicProject } from '../types/schematic';
+import type { PocketBaseStatus } from '../lib/pocketbaseClient';
+import type { AppSettings, SchematicProject } from '../types/schematic';
 
 interface HeaderProps {
   project: SchematicProject | null;
   projectCount: number;
   isOnline: boolean;
-  cloudStatus: CloudStatus;
+  pbStatus: PocketBaseStatus;
   settings: AppSettings;
   canInstallPwa: boolean;
   onInstallPwa: () => void;
@@ -26,7 +27,7 @@ export function Header({
   project,
   projectCount,
   isOnline,
-  cloudStatus,
+  pbStatus,
   settings,
   canInstallPwa,
   onInstallPwa,
@@ -35,7 +36,7 @@ export function Header({
   onToggleForceOffline,
 }: HeaderProps) {
   const hasKey =
-    cloudStatus.hasSharedKey || settings.geminiApiKey.trim().length > 0;
+    pbStatus.hasSharedKey || settings.geminiApiKey.trim().length > 0;
   const usingGemini = isOnline && !settings.forceOffline && hasKey;
 
   return (
@@ -88,7 +89,7 @@ export function Header({
             <>
               <Sparkles className="h-3.5 w-3.5 shrink-0" />
               <span className="hidden sm:inline">
-                {cloudStatus.hasSharedKey ? 'Gemini · Shared' : 'Gemini Vision'}
+                {pbStatus.hasSharedKey ? 'Gemini · Synced' : 'Gemini Vision'}
               </span>
               <span className="sm:hidden">Gemini</span>
             </>

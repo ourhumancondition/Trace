@@ -3,43 +3,51 @@ import {
   Check,
   Cloud,
   CloudOff,
+  Copy,
+  Database,
   ExternalLink,
   Eye,
   EyeOff,
   Globe,
   KeyRound,
   Loader2,
+  RefreshCw,
   Smartphone,
   Sparkles,
   WifiOff,
   X,
 } from 'lucide-react';
-import type { AppSettings, CloudStatus } from '../types/schematic';
+import pbSchemaRaw from '../../pb_schema.json?raw';
+import type { PocketBaseStatus } from '../lib/pocketbaseClient';
+import type { AppSettings } from '../types/schematic';
 
 interface SettingsModalProps {
   open: boolean;
   settings: AppSettings;
-  cloudStatus: CloudStatus;
+  pbStatus: PocketBaseStatus;
   onSaveLocal: (next: AppSettings) => void;
-  onSaveShared: (params: {
+  onSaveToPocketBase: (params: {
     geminiApiKey?: string;
     geminiModel: string;
-    clearKey?: boolean;
   }) => Promise<{ ok: boolean; error?: string }>;
+  onRefreshPocketBase: () => Promise<void>;
   onClose: () => void;
 }
 
 export function SettingsModal({
   open,
   settings,
-  cloudStatus,
+  pbStatus,
   onSaveLocal,
-  onSaveShared,
+  onSaveToPocketBase,
+  onRefreshPocketBase,
   onClose,
 }: SettingsModalProps) {
   const [draft, setDraft] = useState<AppSettings>(settings);
   const [showKey, setShowKey] = useState(false);
   const [savingShared, setSavingShared] = useState(false);
+  const [refreshingPb, setRefreshingPb] = useState(false);
+  const [copiedSchema, setCopiedSchema] = useState(false);
   const [sharedFeedback, setSharedFeedback] = useState<{
     type: 'ok' | 'err';
     msg: string;
@@ -49,6 +57,7 @@ export function SettingsModal({
     if (open) {
       setDraft(settings);
       setSharedFeedback(null);
+      setCopiedSchema(false);
     }
   }, [open, settings]);
 
@@ -64,29 +73,46 @@ export function SettingsModal({
     setSavingShared(true);
     setSharedFeedback(null);
     try {
-      const res = await onSaveShared({
+      const res = await onSaveToPocketBase({
         geminiApiKey: draft.geminiApiKey.trim() || undefined,
         geminiModel: draft.geminiModel.trim() || 'gemini-3.5-flash-lite',
       });
       if (res.ok) {
-        // Also persist local toggles & model, and clear local key copy so everyone uses the server key
         onSaveLocal({
           ...draft,
-          geminiApiKey: '',
+          geminiModel: draft.geminiModel.trim() || 'gemini-3.5-flash-lite',
         });
-        setDraft((prev) => ({ ...prev, geminiApiKey: '' }));
         setSharedFeedback({
           type: 'ok',
-          msg: 'Saved server-side! Anyone who opens this URL can now use Gemini Vision automatically.',
+          msg: 'Saved to wiretrace.pockethost.io! Everyone who opens the app now gets this Gemini API key & model automatically.',
         });
       } else {
         setSharedFeedback({
           type: 'err',
-          msg: res.error || 'Could not save shared key.',
+          msg: res.error || 'Could not save to PocketBase.',
         });
       }
     } finally {
       setSavingShared(false);
+    }
+  };
+
+  const handleCopySchema = async () => {
+    try {
+      await navigator.clipboard.writeText(pbSchemaRaw);
+      setCopiedSchema(true);
+      setTimeout(() => setCopiedSchema(false), 3000);
+    } catch {
+      alert('Copy failed — you can also copy pb_schema.json from your GitHub Trace repo.');
+    }
+  };
+
+  const handleRecheck = async () => {
+    setRefreshingPb(true);
+    try {
+      await onRefreshPocketBase();
+    } finally {
+      setRefreshingPb(false);
     }
   };
 
@@ -98,7 +124,7 @@ export function SettingsModal({
           <div className="flex items-center gap-2">
             <Sparkles className="h-5 w-5 text-amber-400" />
             <h2 className="text-base font-bold text-slate-100">
-              Gemini Vision &amp; Offline Fallback Settings
+              Gemini Vision &amp; PocketBase Sync Settings
             </h2>
           </div>
           <button
@@ -110,33 +136,94 @@ export function SettingsModal({
         </div>
 
         <form onSubmit={handleSave} className="p-5 space-y-5 max-h-[82vh] overflow-y-auto">
-          {/* Shared Cloud Backend Status Banner */}
-          {cloudStatus.cloudEnabled && cloudStatus.hasBlobStorage ? (
-            <div className="rounded-xl border border-emerald-500/35 bg-emerald-950/25 p-3.5 text-xs space-y-1">
-              <div className="flex items-center gap-1.5 font-semibold text-emerald-300">
-                <Cloud className="h-4 w-4" />
-                <span>
-                  {cloudStatus.hasSharedKey
-                    ? 'Shared Team Mode Active — API Key & PDFs Saved for Everyone'
-                    : 'Shared Cloud Storage Ready — Save Key Below for Everyone'}
-                </span>
+          {/* PocketBase Status Banner */}
+          {pbStatus.reachable && pbStatus.collectionsReady ? (
+            <div className="rounded-xl border border-emerald-500/35 bg-emerald-950/25 p-3.5 text-xs space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 font-semibold text-emerald-300">
+                  <Cloud className="h-4 w-4" />
+                  <span>PocketBase Connected ({pbStatus.traceRowCount} synced wires)</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleRecheck()}
+                  disabled={refreshingPb}
+                  className="text-emerald-300/80 hover:text-emerald-200 cursor-pointer"
+                  title="Sync now"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${refreshingPb ? 'animate-spin' : ''}`} />
+                </button>
               </div>
               <p className="text-[11px] text-emerald-100/80 leading-relaxed">
-                {cloudStatus.hasSharedKey
-                  ? 'A Gemini API key is stored securely on the server. Anyone who opens this URL on Mac or Android can trace schematics right away without entering a key.'
-                  : 'Paste your Gemini API key below and click "Save for Everyone" so every visitor gets Gemini Vision automatically without exposing the key in the browser.'}
+                Connected to <span className="font-mono">{pbStatus.url}</span>. Shared Gemini
+                key, uploaded PDFs, and all AI-traced wire connections sync automatically for
+                everyone and cache locally for offline field use.
               </p>
             </div>
-          ) : (
-            <div className="rounded-xl border border-amber-500/30 bg-amber-950/20 p-3.5 text-xs space-y-1">
+          ) : pbStatus.reachable && !pbStatus.collectionsReady ? (
+            <div className="rounded-xl border border-amber-500/40 bg-amber-950/25 p-3.5 text-xs space-y-2.5">
               <div className="flex items-center gap-1.5 font-semibold text-amber-300">
-                <CloudOff className="h-4 w-4" />
-                <span>Static Host Mode (Local Device Storage Only)</span>
+                <Database className="h-4 w-4" />
+                <span>One-Time PocketBase Table Setup Needed</span>
               </div>
-              <p className="text-[11px] text-amber-100/80 leading-relaxed">
-                {cloudStatus.cloudEnabled
-                  ? 'Connect a Vercel Blob store in your Vercel project Storage tab to enable shared API key + shared PDF uploads for everyone.'
-                  : 'To share one Gemini API key and uploaded PDFs across all visitors securely, deploy this repo on Vercel with a Blob store connected (GitHub Pages is static-only).'}
+              <p className="text-[11px] text-amber-100/85 leading-relaxed">
+                <span className="font-mono">wiretrace.pockethost.io</span> is online, but needs
+                its 3 tables (<span className="font-mono">{pbStatus.missingCollections.join(', ')}</span>).
+                Import them in 5 seconds:
+              </p>
+              <ol className="list-decimal list-inside text-[11px] text-amber-100/85 space-y-1">
+                <li>Click <strong>Copy Schema JSON</strong> below.</li>
+                <li>
+                  Open{' '}
+                  <a
+                    href={`${pbStatus.url}/_/#/settings/import-collections`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="underline text-cyan-300 hover:text-cyan-200"
+                  >
+                    PocketBase Admin → Import collections
+                  </a>{' '}
+                  and paste + click <strong>Load &amp; Review → Confirm</strong>.
+                </li>
+                <li>Click <strong>Re-Check Connection</strong> below.</li>
+              </ol>
+              <div className="flex flex-wrap gap-2 pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => void handleCopySchema()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-amber-400 cursor-pointer"
+                >
+                  {copiedSchema ? (
+                    <>
+                      <Check className="h-3.5 w-3.5" /> Copied Schema JSON!
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" /> Copy Schema JSON
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleRecheck()}
+                  disabled={refreshingPb}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-amber-200 hover:bg-slate-800 cursor-pointer"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${refreshingPb ? 'animate-spin' : ''}`} />
+                  Re-Check Connection
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-xl border border-slate-700 bg-slate-900/70 p-3.5 text-xs space-y-1">
+              <div className="flex items-center gap-1.5 font-semibold text-slate-300">
+                <CloudOff className="h-4 w-4 text-amber-400" />
+                <span>Offline — Using Local Synced Cache</span>
+              </div>
+              <p className="text-[11px] text-slate-400 leading-relaxed">
+                Cannot reach <span className="font-mono">{pbStatus.url}</span> right now. All
+                previously synced PDFs and <span className="font-mono">wire_traces</span> AI
+                results remain available locally offline.
               </p>
             </div>
           )}
@@ -154,7 +241,7 @@ export function SettingsModal({
                 rel="noreferrer"
                 className="inline-flex items-center gap-1 text-xs text-cyan-400 hover:text-cyan-300"
               >
-                Get free key <ExternalLink className="h-3 w-3" />
+                Get key <ExternalLink className="h-3 w-3" />
               </a>
             </div>
             <div className="relative">
@@ -164,11 +251,7 @@ export function SettingsModal({
                 onChange={(e) =>
                   setDraft({ ...draft, geminiApiKey: e.target.value })
                 }
-                placeholder={
-                  cloudStatus.hasSharedKey
-                    ? '•••••••• (Shared server key active — paste here only to replace)'
-                    : 'AIzaSy...'
-                }
+                placeholder="AIzaSy..."
                 className="w-full rounded-xl border border-slate-700 bg-slate-900 py-2.5 pl-3.5 pr-10 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:border-amber-500/70 focus:outline-none"
               />
               <button
@@ -184,11 +267,11 @@ export function SettingsModal({
               </button>
             </div>
 
-            {cloudStatus.cloudEnabled && cloudStatus.hasBlobStorage && (
+            {pbStatus.reachable && pbStatus.collectionsReady && (
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <button
                   type="button"
-                  disabled={savingShared || (!draft.geminiApiKey.trim() && !cloudStatus.hasSharedKey)}
+                  disabled={savingShared || (!draft.geminiApiKey.trim() && !pbStatus.hasSharedKey)}
                   onClick={() => void handleSaveForEveryone()}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-40 transition cursor-pointer"
                 >
@@ -197,11 +280,7 @@ export function SettingsModal({
                   ) : (
                     <Globe className="h-3.5 w-3.5" />
                   )}
-                  <span>
-                    {draft.geminiApiKey.trim()
-                      ? 'Save API Key & Model for Everyone'
-                      : 'Save Model for Everyone'}
-                  </span>
+                  <span>Save API Key &amp; Model for Everyone (PocketBase)</span>
                 </button>
               </div>
             )}
@@ -217,12 +296,6 @@ export function SettingsModal({
                 {sharedFeedback.msg}
               </p>
             )}
-
-            <p className="text-[11px] leading-relaxed text-slate-400">
-              {cloudStatus.cloudEnabled && cloudStatus.hasBlobStorage
-                ? 'Saving for everyone stores the key strictly on the server (never sent to visitors\u2019 browsers). When offline, WireTrace automatically falls back to the local EPLAN IEC-81346 engine.'
-                : 'Stored only in this browser\u2019s local storage. When offline, WireTrace automatically falls back to the local EPLAN IEC-81346 engine.'}
-            </p>
           </div>
 
           {/* Model Selection */}
@@ -294,8 +367,8 @@ export function SettingsModal({
                   Force Offline Fallback Mode
                 </div>
                 <p className="mt-0.5 text-[11px] text-slate-400">
-                  Always use the local vector/rung/cached tracer without calling Gemini
-                  (useful for testing offline behavior or saving mobile data).
+                  Always use the local synced wire_traces table + EPLAN IEC-81346 tracer
+                  without calling Gemini.
                 </p>
               </div>
               <input
@@ -312,11 +385,12 @@ export function SettingsModal({
               <label className="flex items-start justify-between gap-3 cursor-pointer">
                 <div>
                   <div className="text-xs font-semibold text-slate-200">
-                    Auto-Cache Gemini Answers for Offline
+                    Auto-Save AI Traces to PocketBase &amp; Offline Cache
                   </div>
                   <p className="mt-0.5 text-[11px] text-slate-400">
-                    Every connection Gemini finds is automatically saved to the
-                    schematic&apos;s local Wire Schedule for instant offline recall later.
+                    Every wire connection Gemini discovers is written to the{' '}
+                    <span className="font-mono">wire_traces</span> table and synced to all
+                    devices for offline use.
                   </p>
                 </div>
                 <input
@@ -334,7 +408,7 @@ export function SettingsModal({
             </div>
           </div>
 
-          {/* Install Guide for Mac & Android */}
+          {/* Install Guide */}
           <div className="rounded-xl border border-cyan-500/25 bg-cyan-950/20 p-3.5 text-[11px] text-cyan-100/90 space-y-1.5">
             <div className="flex items-center gap-1.5 font-semibold text-cyan-300">
               <Smartphone className="h-3.5 w-3.5" />
@@ -364,7 +438,7 @@ export function SettingsModal({
               className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400 cursor-pointer"
             >
               <Check className="h-4 w-4" />
-              Save Settings
+              Save Locally
             </button>
           </div>
         </form>
