@@ -49,6 +49,33 @@ interface GeminiTracePayload {
 
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 
+const FALLBACK_MODELS = [
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-3.1-flash-lite',
+];
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function extractCleanApiError(status: number, errBody: string): string {
+  try {
+    const parsed = JSON.parse(errBody);
+    const msg = parsed?.error?.message;
+    if (typeof msg === 'string' && msg.trim()) {
+      return `Gemini API HTTP ${status}: ${msg.trim()}`;
+    }
+  } catch {
+    // fall through
+  }
+  return `Gemini API HTTP ${status}${errBody ? `: ${errBody.slice(0, 180)}` : ''}`;
+}
+
+function isRetryableHttpStatus(status: number): boolean {
+  return status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
+}
+
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
   const chunkSize = 0x8000;
@@ -131,17 +158,15 @@ function resolveHighlightsFromTerms(
   return boxes;
 }
 
-async function callGeminiJson<T>(
-  options: {
-    useSharedProxy: boolean;
-    apiKey: string;
-    model: string;
-    parts: GeminiPart[];
-    schema: Record<string, unknown>;
-    timeoutMs?: number;
-  }
-): Promise<T> {
-  const { useSharedProxy, apiKey, model, parts, schema, timeoutMs = 45000 } = options;
+async function callGeminiJsonSingle<T>(options: {
+  useSharedProxy: boolean;
+  apiKey: string;
+  model: string;
+  parts: GeminiPart[];
+  schema: Record<string, unknown>;
+  timeoutMs: number;
+}): Promise<T> {
+  const { useSharedProxy, apiKey, model, parts, schema, timeoutMs } = options;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -184,11 +209,11 @@ async function callGeminiJson<T>(
 
     if (!response.ok) {
       const errBody = await response.text().catch(() => '');
-      throw new Error(
-        `Gemini API HTTP ${response.status}${
-          errBody ? `: ${errBody.slice(0, 180)}` : ''
-        }`
-      );
+      const err = new Error(extractCleanApiError(response.status, errBody)) as Error & {
+        httpStatus?: number;
+      };
+      err.httpStatus = response.status;
+      throw err;
     }
 
     const data = await response.json();
@@ -203,6 +228,95 @@ async function callGeminiJson<T>(
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * Calls Gemini JSON API with automatic exponential backoff on transient 503/429 overload
+ * and automatic fallback to secondary Gemini models if the primary model stays overloaded.
+ */
+async function callGeminiJson<T>(options: {
+  useSharedProxy: boolean;
+  apiKey: string;
+  model: string;
+  parts: GeminiPart[];
+  schema: Record<string, unknown>;
+  timeoutMs?: number;
+  onStatus?: (status: string) => void;
+  onModelUsed?: (model: string) => void;
+}): Promise<T> {
+  const {
+    useSharedProxy,
+    apiKey,
+    model,
+    parts,
+    schema,
+    timeoutMs = 45000,
+    onStatus,
+    onModelUsed,
+  } = options;
+
+  const modelsToTry = Array.from(
+    new Set([model.trim(), ...FALLBACK_MODELS.filter((m) => m !== model.trim())])
+  );
+
+  let lastError: Error | null = null;
+
+  for (let mIdx = 0; mIdx < modelsToTry.length; mIdx++) {
+    const activeModel = modelsToTry[mIdx];
+    const maxAttempts = mIdx === 0 ? 3 : 2;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        if (mIdx > 0 && attempt === 1) {
+          onStatus?.(
+            `${modelsToTry[mIdx - 1]} is busy — trying ${activeModel}…`
+          );
+        }
+        const result = await callGeminiJsonSingle<T>({
+          useSharedProxy,
+          apiKey,
+          model: activeModel,
+          parts,
+          schema,
+          timeoutMs,
+        });
+        onModelUsed?.(activeModel);
+        return result;
+      } catch (err) {
+        const error = err instanceof Error ? err : new Error(String(err));
+        const status = (error as Error & { httpStatus?: number }).httpStatus;
+        lastError = error;
+
+        // Invalid API key / auth error -> do not waste time retrying other models
+        if (status === 400 || status === 401 || status === 403) {
+          throw error;
+        }
+
+        // Model not found (404) -> jump immediately to next fallback model
+        if (status === 404) {
+          break;
+        }
+
+        const isTransient =
+          (typeof status === 'number' && isRetryableHttpStatus(status)) ||
+          error.name === 'AbortError';
+
+        if (!isTransient) {
+          throw error;
+        }
+
+        if (attempt < maxAttempts) {
+          const waitSec = attempt === 1 ? 2 : 4;
+          onStatus?.(
+            `${activeModel} high demand (${status || 'timeout'}) — retrying in ${waitSec}s…`
+          );
+          await sleep(waitSec * 1000);
+        }
+      }
+    }
+  }
+
+  throw lastError || new Error('Gemini API is temporarily unavailable. Please try again shortly.');
 }
 
 const TRACE_RESPONSE_SCHEMA = {
@@ -453,9 +567,14 @@ TASK:
         model: settings.geminiModel,
         parts,
         schema: TRACE_RESPONSE_SCHEMA,
+        onStatus,
+        onModelUsed: (m) => {
+          actualModelUsed = m;
+        },
       });
     };
 
+    let actualModelUsed = settings.geminiModel;
     let candidatePages = initialCandidatePages;
     let parsed = await runVisionPass(candidatePages, true, '');
 
@@ -544,7 +663,7 @@ TASK:
       connections,
       highlights,
       citedPages,
-      modelUsed: settings.geminiModel,
+      modelUsed: actualModelUsed,
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Network or API error';
@@ -590,8 +709,9 @@ const FULL_INDEX_SCHEMA = {
 
 /**
  * Online Pre-Indexer:
- * Extracts the complete wire/termination schedule from the schematic with Gemini
- * and caches it locally in IndexedDB so offline field lookups have AI-grade accuracy!
+ * Extracts the wire/termination schedule from the schematic with Gemini in small
+ * resilient batches (3 pages per call, with automatic 503 retry + fallback model)
+ * so large 144-page schematics never choke on a single overloaded request!
  */
 export async function preIndexSchematicWithGemini(params: {
   project: SchematicProject;
@@ -600,7 +720,8 @@ export async function preIndexSchematicWithGemini(params: {
   settings: AppSettings;
   useSharedKey?: boolean;
   onStatus?: (status: string) => void;
-}): Promise<WireConnection[]> {
+  onBatchComplete?: (batchConnections: WireConnection[], modelUsed: string) => Promise<void> | void;
+}): Promise<{ connections: WireConnection[]; modelUsed: string; partialWarning?: string }> {
   const {
     project,
     pdfDoc,
@@ -608,6 +729,7 @@ export async function preIndexSchematicWithGemini(params: {
     settings,
     useSharedKey = false,
     onStatus,
+    onBatchComplete,
   } = params;
 
   const hasLocalKey = settings.geminiApiKey.trim().length > 0;
@@ -620,70 +742,18 @@ export async function preIndexSchematicWithGemini(params: {
     throw new Error('Connect to the internet to pre-index with Gemini.');
   }
 
-  onStatus?.('Sending schematic to Gemini to build offline termination cache…');
-
-  const parts: GeminiPart[] = [
-    {
-      text: `Extract a complete, accurate wire & terminal termination table from this electrical/control schematic for offline field lookup.
-For every wire run / signal / device connection across all pages, record:
-- source: field device / pin / terminal on one end
-- destination: panel terminal block and/or PLC / relay / starter / power destination on the other end (follow cross-sheet references when visible!)
-- wireTag: exact wire number or tag (e.g. W-101, 402)
+  const basePrompt = `Extract a complete, accurate wire & terminal termination table from these electrical/control schematic pages for offline field lookup.
+For every wire run / signal / device connection visible, record:
+- source: field device / pin / terminal on one end (include +ENCLOSURE prefix when shown)
+- destination: panel terminal block and/or PLC / relay / drive / power destination on the other end (follow cross-sheet references when visible!)
+- wireTag: exact wire number or tag (e.g. 17-2, 16-4, W-101)
 - wireSpec: color, gauge, or signal type if shown
 - hops: ordered list of every node along the wire
-- pages: page numbers involved
-- notes: any shield/jumper/voltage notes
-Be thorough and accurate.`,
-    },
-  ];
+- pages: 1-based PDF page numbers involved
+- notes: any shield/jumper/voltage/device description notes
+Be thorough and accurate.`;
 
-  const maxNativeBytes = shouldUseProxy ? 2.2 * 1024 * 1024 : 8 * 1024 * 1024;
-  if (project.pageCount <= 10 && pdfData.byteLength <= maxNativeBytes) {
-    parts.push({
-      inline_data: {
-        mime_type: 'application/pdf',
-        data: arrayBufferToBase64(pdfData),
-      },
-    });
-  } else {
-    const pageLimit = shouldUseProxy ? 6 : 10;
-    const targetDim = shouldUseProxy ? 1500 : 1800;
-    // Prioritize EPLAN Remote Terminal & PLC I/O pages for huge multi-sheet books
-    const prioritized = project.eplan?.detected
-      ? project.eplan.pages
-          .filter(
-            (p) =>
-              p.kind === 'remote-terminal' ||
-              p.kind === 'plc-io' ||
-              p.kind === 'schematic'
-          )
-          .sort((a, b) => {
-            const rank = (k: string) =>
-              k === 'remote-terminal' ? 0 : k === 'plc-io' ? 1 : 2;
-            return rank(a.kind) - rank(b.kind) || a.pdfPage - b.pdfPage;
-          })
-          .map((p) => p.pdfPage)
-          .slice(0, pageLimit)
-      : Array.from(
-          { length: Math.min(project.pageCount, pageLimit) },
-          (_, i) => i + 1
-        );
-
-    for (let i = 0; i < prioritized.length; i++) {
-      const p = prioritized[i];
-      const pm = project.eplan?.pages.find((pg) => pg.pdfPage === p);
-      onStatus?.(`Rendering page ${p} (${i + 1}/${prioritized.length})…`);
-      const img = await renderPageToImageBase64(pdfDoc, p, targetDim, 'image/jpeg');
-      parts.push({
-        text: `PDF Page ${p}${
-          pm ? ` [${pm.mountingLocation} / Sheet ${pm.logicalPage}: ${pm.description}]` : ''
-        }:`,
-      });
-      parts.push({ inline_data: { mime_type: img.mimeType, data: img.base64 } });
-    }
-  }
-
-  const parsed = await callGeminiJson<{
+  type IndexResponse = {
     connections: Array<{
       source: string;
       destination: string;
@@ -695,26 +765,149 @@ Be thorough and accurate.`,
       notes?: string;
       confidence: 'high' | 'medium' | 'low';
     }>;
-  }>({
-    useSharedProxy: shouldUseProxy,
-    apiKey: settings.geminiApiKey,
-    model: settings.geminiModel,
-    parts,
-    schema: FULL_INDEX_SCHEMA,
-    timeoutMs: 60000,
-  });
+  };
 
-  return (parsed.connections || []).map((c, idx) => ({
-    id: `ai-idx-${Date.now()}-${idx}`,
-    source: c.source,
-    destination: c.destination,
-    wireTag: c.wireTag || undefined,
-    wireSpec: c.wireSpec || undefined,
-    hops: c.hops?.length ? c.hops : [c.source, c.destination],
-    pages: c.pages?.length ? c.pages : [1],
-    zone: c.zone || undefined,
-    notes: c.notes || undefined,
-    confidence: c.confidence || 'high',
-    origin: 'gemini',
-  }));
+  let lastModelUsed = settings.geminiModel;
+  const mapRows = (rows: IndexResponse['connections'], defaultPage: number): WireConnection[] =>
+    (rows || []).map((c, idx) => ({
+      id: `ai-idx-${Date.now()}-${defaultPage}-${idx}`,
+      source: c.source,
+      destination: c.destination,
+      wireTag: c.wireTag || undefined,
+      wireSpec: c.wireSpec || undefined,
+      hops: c.hops?.length ? c.hops : [c.source, c.destination],
+      pages: c.pages?.length ? c.pages : [defaultPage],
+      zone: c.zone || undefined,
+      notes: c.notes || undefined,
+      confidence: c.confidence || 'high',
+      origin: 'gemini',
+    }));
+
+  const maxNativeBytes = shouldUseProxy ? 2.2 * 1024 * 1024 : 8 * 1024 * 1024;
+  if (project.pageCount <= 10 && pdfData.byteLength <= maxNativeBytes) {
+    onStatus?.(`Pre-indexing ${project.pageCount}-page schematic with ${settings.geminiModel}…`);
+    const parts: GeminiPart[] = [
+      { text: basePrompt },
+      {
+        inline_data: {
+          mime_type: 'application/pdf',
+          data: arrayBufferToBase64(pdfData),
+        },
+      },
+    ];
+    const parsed = await callGeminiJson<IndexResponse>({
+      useSharedProxy: shouldUseProxy,
+      apiKey: settings.geminiApiKey,
+      model: settings.geminiModel,
+      parts,
+      schema: FULL_INDEX_SCHEMA,
+      timeoutMs: 60000,
+      onStatus,
+      onModelUsed: (m) => {
+        lastModelUsed = m;
+      },
+    });
+    const connections = mapRows(parsed.connections, 1);
+    await onBatchComplete?.(connections, lastModelUsed);
+    return { connections, modelUsed: lastModelUsed };
+  }
+
+  // Multi-page industrial PDF (e.g. 144 pages):
+  // Process in small 3-page batches so each request stays lightweight, fast, and resilient to 503 demand spikes!
+  const pageLimit = shouldUseProxy ? 9 : 12;
+  const batchSize = 3;
+  const targetDim = 1500;
+
+  const prioritized = project.eplan?.detected
+    ? project.eplan.pages
+        .filter(
+          (p) =>
+            p.kind === 'remote-terminal' ||
+            p.kind === 'plc-io' ||
+            p.kind === 'schematic'
+        )
+        .sort((a, b) => {
+          const rank = (k: string) =>
+            k === 'remote-terminal' ? 0 : k === 'plc-io' ? 1 : 2;
+          return rank(a.kind) - rank(b.kind) || a.pdfPage - b.pdfPage;
+        })
+        .map((p) => p.pdfPage)
+        .slice(0, pageLimit)
+    : Array.from(
+        { length: Math.min(project.pageCount, pageLimit) },
+        (_, i) => i + 1
+      );
+
+  const batches: number[][] = [];
+  for (let i = 0; i < prioritized.length; i += batchSize) {
+    batches.push(prioritized.slice(i, i + batchSize));
+  }
+
+  const allConnections: WireConnection[] = [];
+  const failedBatchErrors: string[] = [];
+
+  for (let bIdx = 0; bIdx < batches.length; bIdx++) {
+    const batchPages = batches[bIdx];
+    const batchLabel = `Batch ${bIdx + 1}/${batches.length} (Pg ${batchPages.join(', ')})`;
+    const parts: GeminiPart[] = [{ text: basePrompt }];
+
+    for (const p of batchPages) {
+      const pm = project.eplan?.pages.find((pg) => pg.pdfPage === p);
+      onStatus?.(`${batchLabel}: Rendering page ${p}…`);
+      const img = await renderPageToImageBase64(pdfDoc, p, targetDim, 'image/jpeg');
+      parts.push({
+        text: `PDF Page ${p}${
+          pm ? ` [${pm.mountingLocation} / Sheet ${pm.logicalPage}: ${pm.description}]` : ''
+        }:`,
+      });
+      parts.push({ inline_data: { mime_type: img.mimeType, data: img.base64 } });
+    }
+
+    const hint = buildCompactTextHint(project, batchPages);
+    if (hint) {
+      parts.push({ text: `Reference PDF text on these pages:\n${hint}` });
+    }
+
+    onStatus?.(`${batchLabel}: Extracting wire table with ${lastModelUsed}…`);
+
+    try {
+      const parsed = await callGeminiJson<IndexResponse>({
+        useSharedProxy: shouldUseProxy,
+        apiKey: settings.geminiApiKey,
+        model: lastModelUsed,
+        parts,
+        schema: FULL_INDEX_SCHEMA,
+        timeoutMs: 60000,
+        onStatus: (s) => onStatus?.(`${batchLabel}: ${s}`),
+        onModelUsed: (m) => {
+          lastModelUsed = m;
+        },
+      });
+      const batchConns = mapRows(parsed.connections, batchPages[0]);
+      allConnections.push(...batchConns);
+      if (batchConns.length > 0) {
+        await onBatchComplete?.(batchConns, lastModelUsed);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Batch failed';
+      failedBatchErrors.push(`${batchLabel}: ${msg}`);
+      // If auth error, stop immediately
+      if (/HTTP (400|401|403)/.test(msg)) {
+        throw err;
+      }
+    }
+  }
+
+  if (allConnections.length === 0 && failedBatchErrors.length > 0) {
+    throw new Error(failedBatchErrors[0]);
+  }
+
+  return {
+    connections: allConnections,
+    modelUsed: lastModelUsed,
+    partialWarning:
+      failedBatchErrors.length > 0
+        ? `Saved ${allConnections.length} wire runs, but ${failedBatchErrors.length} batch(es) skipped due to temporary Gemini demand. You can run Pre-Index again later.`
+        : undefined,
+  };
 }

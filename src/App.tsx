@@ -606,45 +606,71 @@ export default function App() {
     if (!activeProject || !activePdfDoc || !activePdfBytesRef.current) return;
     setIsPreIndexing(true);
     setPreIndexStatus('Analyzing schematic with Gemini…');
+    let workingProject = activeProject;
     try {
-      const extracted = await preIndexSchematicWithGemini({
-        project: activeProject,
-        pdfDoc: activePdfDoc,
-        pdfData: activePdfBytesRef.current,
-        settings,
-        useSharedKey: false,
-        onStatus: setPreIndexStatus,
-      });
+      const { connections: extracted, modelUsed, partialWarning } =
+        await preIndexSchematicWithGemini({
+          project: activeProject,
+          pdfDoc: activePdfDoc,
+          pdfData: activePdfBytesRef.current,
+          settings,
+          useSharedKey: false,
+          onStatus: setPreIndexStatus,
+          onBatchComplete: async (batchConns, batchModel) => {
+            // Incrementally save every completed batch locally + to PocketBase so progress is never lost!
+            const merged = mergeWireConnections(
+              workingProject.cachedConnections,
+              batchConns
+            );
+            workingProject = {
+              ...workingProject,
+              cachedConnections: merged,
+              aiIndexedAt: Date.now(),
+            };
+            await persistProject(workingProject);
+            if (isOnline && pbStatus.collectionsReady && batchConns.length > 0) {
+              void saveWireTracesToPocketBase({
+                schematicId: workingProject.id,
+                connections: batchConns,
+                modelUsed: batchModel,
+              })
+                .then((saved) => {
+                  if (saved > 0) {
+                    setPbStatus((prev) => ({
+                      ...prev,
+                      traceRowCount: prev.traceRowCount + saved,
+                    }));
+                  }
+                })
+                .catch((err) =>
+                  console.warn('PocketBase batch sync warning:', err)
+                );
+            }
+          },
+        });
 
       const merged = mergeWireConnections(
-        activeProject.cachedConnections,
+        workingProject.cachedConnections,
         extracted
       );
       const updated: SchematicProject = {
-        ...activeProject,
+        ...workingProject,
         cachedConnections: merged,
         aiIndexedAt: Date.now(),
       };
       await persistProject(updated);
 
-      if (isOnline && pbStatus.collectionsReady && extracted.length > 0) {
-        setPreIndexStatus('Saving pre-indexed wires to PocketBase…');
+      if (isOnline && pbStatus.collectionsReady && updated.isShared) {
+        setPreIndexStatus(`Syncing (${modelUsed}) metadata to PocketBase…`);
         try {
-          const saved = await saveWireTracesToPocketBase({
-            schematicId: updated.id,
-            connections: extracted,
-            modelUsed: settings.geminiModel,
-          });
-          if (updated.isShared) {
-            await upsertPocketBaseSchematic(updated);
-          }
-          setPbStatus((prev) => ({
-            ...prev,
-            traceRowCount: prev.traceRowCount + saved,
-          }));
+          await upsertPocketBaseSchematic(updated);
         } catch (err) {
-          console.warn('PocketBase pre-index sync failed:', err);
+          console.warn('PocketBase pre-index metadata sync failed:', err);
         }
+      }
+
+      if (partialWarning) {
+        alert(partialWarning);
       }
     } catch (err) {
       alert(err instanceof Error ? err.message : 'Gemini pre-indexing failed.');
