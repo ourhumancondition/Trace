@@ -1,4 +1,5 @@
 import { runEplanOfflineQuery } from './eplanParser';
+import { fuzzyWordMatchScore } from './fuzzyMatch';
 import type {
   HighlightBox,
   PageIndex,
@@ -47,6 +48,8 @@ const STOP_WORDS = new Set([
   'connect',
   'connected',
   'connects',
+  'connection',
+  'connections',
   'terminate',
   'terminates',
   'terminated',
@@ -59,10 +62,13 @@ const STOP_WORDS = new Set([
   'wire',
   'wires',
   'wired',
+  'wiring',
   'cable',
   'lead',
   'leads',
   'panel',
+  'cabinet',
+  'enclosure',
   'other',
   'end',
   'side',
@@ -94,6 +100,19 @@ const STOP_WORDS = new Set([
   'get',
 ]);
 
+// Words that are too generic when used alongside specific equipment terms (e.g. "caterpillar encoder to main panel")
+const GENERIC_LOCATION_WORDS = new Set([
+  'main',
+  'control',
+  'remote',
+  'field',
+  'box',
+  'station',
+  'line',
+  'unit',
+  'power',
+]);
+
 // Patterns recognizing electrical terminals, panel I/O, wire numbers, and devices (including IEC 81346 / EPLAN)
 const TERMINAL_REGEX =
   /\b(TB\d*[-:/]?\d+[A-Z]?|TS\d*[-:/]?\d+|[-+]?\d{0,3}X\d+[-:/]?\d*|TERM\s*\d+|PLC|I\d+\.\d+|Q\d+\.\d+|PIW\d+|PQW\d+|I:\d+[/.]\d+|O:\d+[/.]\d+|AI[-:/]?\d+[:/]?\d*|AO[-:/]?\d+[:/]?\d*|DI[-:/]?\d+[:/]?\d*|DO[-:/]?\d+[:/]?\d*|SLOT\s*\d+|CH\s*\d+|J\d+[-:/]?\d*|P\d+[-:/]?\d+|CN\d+[-:/]?\d+|-\d{1,2}(A|K|R|Q|F|DRV|SFR|SWC)\d+(:[A-Z0-9./]+)?|K\d+[-:/]?\d*|CR\d+[-:/]?\d*|CB\d+|FU\d+|VFD|24VDC\d*|0VDC\d*|SF24V|SF0V|120VAC|COM|GND|PE|L[123]|NEU)\b/i;
@@ -109,6 +128,10 @@ const WIRE_SPEC_REGEX =
 
 export function normalizeTag(s: string): string {
   return s.toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+export function isGenericLocationWord(word: string): boolean {
+  return GENERIC_LOCATION_WORDS.has(word.toLowerCase().trim());
 }
 
 /**
@@ -134,11 +157,19 @@ export function extractQueryTerms(question: string): {
   }
 
   const rawWords = cleaned.split(/\s+/).filter(Boolean);
-  const candidates = rawWords.filter((w) => {
+  const allCandidates = rawWords.filter((w) => {
     const lower = w.toLowerCase();
     if (STOP_WORDS.has(lower)) return false;
     return w.length >= 2 || /\d/.test(w);
   });
+
+  // Drop generic location words like "main" when more specific equipment terms exist
+  // (e.g. "caterpuller encoder to main panel" -> specific focus is ["caterpuller", "encoder"])
+  const specificCandidates = allCandidates.filter(
+    (w) => !GENERIC_LOCATION_WORDS.has(w.toLowerCase())
+  );
+  const candidates =
+    specificCandidates.length > 0 ? specificCandidates : allCandidates;
 
   if (candidates.length === 0) {
     return { primary: cleaned, tokens: rawWords };
@@ -182,6 +213,12 @@ export function scoreTextMatch(itemText: string, query: string): number {
   if (t.includes(q)) return 75;
   if (nq.length >= 3 && nt.includes(nq)) return 65;
 
+  // Fuzzy / alias match for single-word queries (catches "caterpuller" -> "CATERPILLAR", "encoder" -> "-6ENC1")
+  if (!q.includes(' ')) {
+    const fuzzy = fuzzyWordMatchScore(t, q);
+    if (fuzzy >= 70) return fuzzy;
+  }
+
   // Reverse containment for short labels inside multi-word query
   if (nt.length >= 3 && nq.includes(nt)) return 45;
 
@@ -207,6 +244,220 @@ export function findMatchingTextItems(
   }
   results.sort((a, b) => b.score - a.score || a.item.page - b.item.page);
   return results;
+}
+
+/**
+ * Smart Page-Level Candidate Ranker for large multi-sheet EPLAN / industrial PDFs (e.g. 144 pages).
+ * Scores each PDF page by DISTINCT query terms matched (with fuzzy typo & synonym support),
+ * EPLAN page metadata (mountingLocation + description), and automatically expands 1-2 hops
+ * along EPLAN cross-references (e.g. Field Device Page 81 -> Remote Terminal Page 46 -> PLC Page 24)!
+ */
+export function rankCandidatePagesForQuery(
+  project: SchematicProject,
+  question: string,
+  maxPages = 6
+): {
+  candidatePages: number[];
+  topMatchItems: Array<{ item: TextItemBox; score: number }>;
+  eplanPreTrace: ReturnType<typeof runEplanOfflineQuery> | null;
+} {
+  const { primary, tokens } = extractQueryTerms(question);
+
+  // Separate individual word tokens (excluding combined multi-word primary)
+  const wordTokens = Array.from(
+    new Set(
+      tokens
+        .flatMap((t) => (t.includes(' ') ? t.split(/\s+/) : [t]))
+        .map((t) => t.trim())
+        .filter((t) => normalizeTag(t).length >= 2)
+    )
+  );
+
+  // 1. Run deterministic EPLAN offline query first
+  const eplanPreTrace = project.eplan?.detected
+    ? runEplanOfflineQuery(project.eplan, primary, tokens)
+    : null;
+
+  // 2. Score every PDF page holistically (multi-term synergy + EPLAN metadata + skip title-block boilerplate)
+  const pageScores = new Map<number, number>();
+  const pageMatchedTerms = new Map<number, Set<string>>();
+  const perPageBestItems = new Map<number, Array<{ item: TextItemBox; score: number }>>();
+
+  // Seed boost from EPLAN stitched trace pages (flat boost so higher PDF pages like Pg 81 are never penalized vs Pg 19!)
+  if (eplanPreTrace) {
+    for (const pNum of eplanPreTrace.citedPages) {
+      pageScores.set(pNum, (pageScores.get(pNum) || 0) + 75);
+    }
+  }
+
+  for (const page of project.pages) {
+    const pMeta = project.eplan?.pages.find((pg) => pg.pdfPage === page.page);
+    const matchedSet = new Set<string>();
+    let score = pageScores.get(page.page) || 0;
+    const hitsOnPage: Array<{ item: TextItemBox; score: number }> = [];
+
+    // Check EPLAN mountingLocation + page description (high signal!)
+    if (pMeta) {
+      const metaHeader = `${pMeta.mountingLocation} ${pMeta.description}`;
+      for (const tok of wordTokens) {
+        const ms = fuzzyWordMatchScore(metaHeader, tok);
+        if (ms >= 72) {
+          matchedSet.add(tok.toLowerCase());
+          score += ms * 0.9;
+        }
+      }
+    }
+
+    // Scan body text items (skip bottom titleblock y >= 0.92 so "MAIN ENCLOSURE" / "SCREENING LINE" never pollute)
+    const bodyItems = page.textItems.filter((ti) => ti.y > 0.03 && ti.y < 0.92);
+    const termBestOnPage = new Map<string, number>();
+
+    for (const item of bodyItems) {
+      let itemBest = 0;
+      for (const tok of wordTokens) {
+        const s = scoreTextMatch(item.text, tok);
+        if (s >= 70) {
+          const key = tok.toLowerCase();
+          matchedSet.add(key);
+          const prev = termBestOnPage.get(key) || 0;
+          if (s > prev) termBestOnPage.set(key, s);
+          if (s > itemBest) itemBest = s;
+        }
+      }
+      if (itemBest >= 70) {
+        hitsOnPage.push({ item, score: itemBest });
+      }
+    }
+
+    for (const s of termBestOnPage.values()) {
+      score += s;
+    }
+
+    // MASSIVE multi-term synergy bonus: a page matching ALL query concepts (e.g. "caterpillar" AND "encoder")
+    // beats a page matching only 1 term by a landslide!
+    if (wordTokens.length >= 2 && matchedSet.size >= 2) {
+      const coverage = matchedSet.size / wordTokens.length;
+      score += 180 * coverage + matchedSet.size * 60;
+    }
+
+    // Boost actual wiring/schematic pages; demote index/cover/pneumatic pages so schematics always win
+    if (pMeta && score > 0) {
+      if (pMeta.kind === 'schematic' || pMeta.kind === 'remote-terminal' || pMeta.kind === 'plc-io') {
+        score += 45;
+      } else if (pMeta.kind === 'toc' || pMeta.kind === 'terminal-overview' || pMeta.kind === 'cover') {
+        score *= 0.15;
+      } else if (pMeta.kind === 'part-list' || pMeta.kind === 'pneumatic-or-layout') {
+        score *= 0.25;
+      }
+    }
+
+    if (score > 0) {
+      pageScores.set(page.page, score);
+      pageMatchedTerms.set(page.page, matchedSet);
+      hitsOnPage.sort((a, b) => b.score - a.score);
+      perPageBestItems.set(page.page, hitsOnPage);
+    }
+  }
+
+  // 3. Follow EPLAN cross-references (1-hop & 2-hop) from the top-scoring pages!
+  // Example: Page 81 (+CATERPILLAR -2ENC1) references Page 46 (+MAIN ENCLOSURE -36X2), which references Page 24 (CPU-2 -15A1)!
+  if (project.eplan?.detected && project.eplan.hops.length > 0) {
+    const initialTop = Array.from(pageScores.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 4)
+      .map(([pNum]) => pNum);
+
+    const isPowerQuery = /\b(24v|0v|pwr|power|supply|sf24|sf0v|480v|230v|l1|l2|l3)\b/i.test(
+      question
+    );
+
+    const expandFromPage = (srcPage: number, boost: number) => {
+      const srcMeta = project.eplan!.pages.find((p) => p.pdfPage === srcPage);
+      // Never fan out across global power-supply distribution pages unless user explicitly asked about power
+      if (!isPowerQuery && srcMeta && /power supply/i.test(srcMeta.description)) {
+        return [];
+      }
+
+      const hopsOnPage = project.eplan!.hops.filter((h) => h.pdfPage === srcPage);
+      const relevantHops = hopsOnPage.filter((h) => {
+        const hay = [
+          h.localDevice || '',
+          h.localTerminal || '',
+          h.signalName || '',
+          h.description || '',
+          h.panelTarget || '',
+          h.fieldTarget || '',
+          h.wireNumber || '',
+        ].join(' ');
+        return wordTokens.some((tok) => fuzzyWordMatchScore(hay, tok) >= 72);
+      });
+      const chosenHops = relevantHops.length > 0 ? relevantHops : hopsOnPage;
+
+      const linkedPages = new Set<number>();
+      for (const h of chosenHops) {
+        // Skip global 24VDC/0VDC power-rail fan-out when tracing a signal/device
+        if (
+          !isPowerQuery &&
+          h.wireNumber &&
+          /^(24VDC|0VDC|SF24V|SF0V|PE|L[123]|N)$/i.test(h.wireNumber)
+        ) {
+          continue;
+        }
+        if (h.panelTargetPdfPage && h.panelTargetPdfPage !== srcPage) {
+          linkedPages.add(h.panelTargetPdfPage);
+        }
+        if (h.fieldTargetPdfPage && h.fieldTargetPdfPage !== srcPage) {
+          linkedPages.add(h.fieldTargetPdfPage);
+        }
+      }
+      for (const lp of linkedPages) {
+        pageScores.set(lp, (pageScores.get(lp) || 0) + boost);
+      }
+      return Array.from(linkedPages);
+    };
+
+    for (const topP of initialTop) {
+      const hop1Pages = expandFromPage(topP, 130);
+      for (const h1 of hop1Pages.slice(0, 3)) {
+        expandFromPage(h1, 85);
+      }
+    }
+  }
+
+  // 4. Final candidate list
+  const rankedPages = Array.from(pageScores.entries())
+    .filter(([, sc]) => sc >= 40)
+    .sort((a, b) => b[1] - a[1] || a[0] - b[0])
+    .map(([p]) => p);
+
+  let candidatePages: number[];
+  if (project.pageCount <= maxPages) {
+    candidatePages = Array.from({ length: project.pageCount }, (_, i) => i + 1);
+  } else if (rankedPages.length > 0) {
+    candidatePages = rankedPages.slice(0, maxPages).sort((a, b) => a - b);
+  } else {
+    // Fallback to TOC pages + first schematic pages if nothing matched at all
+    const tocPages =
+      project.eplan?.pages
+        .filter((pg) => pg.kind === 'toc')
+        .map((pg) => pg.pdfPage)
+        .slice(0, maxPages) || [];
+    candidatePages =
+      tocPages.length > 0
+        ? tocPages
+        : Array.from({ length: Math.min(maxPages, project.pageCount) }, (_, i) => i + 1);
+  }
+
+  // Collect best matching items from the winning candidate pages for high-res zoomed crops
+  const topMatchItems: Array<{ item: TextItemBox; score: number }> = [];
+  for (const pNum of rankedPages.slice(0, 4)) {
+    const items = perPageBestItems.get(pNum);
+    if (items && items.length > 0) {
+      topMatchItems.push(items[0]);
+    }
+  }
+
+  return { candidatePages, topMatchItems, eplanPreTrace };
 }
 
 function pointToSegmentDist(

@@ -466,8 +466,8 @@ export default function App() {
     const sampleBuf = generateSampleSchematicPdf();
     void ingestPdfBuffer(
       sampleBuf,
-      'Screening-Line-EPLAN-Sample.pdf',
-      'SCREENING LINE (231221-1-RS63 Sample)',
+      'Demo-Sample-5p.pdf',
+      'DEMO SAMPLE (5-Page Mini Schematic)',
       false
     );
   };

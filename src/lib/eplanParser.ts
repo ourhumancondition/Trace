@@ -1,3 +1,4 @@
+import { fuzzyWordMatchScore } from './fuzzyMatch';
 import type {
   EplanIndex,
   EplanPageKind,
@@ -34,8 +35,33 @@ const SHEET_COL_RE =
   /^(?:(\+[A-Z0-9 _-]+)\/)?(\d{1,3}(?:\.[a-z])?)\.(\d)$/i;
 const PLC_IO_ADDR_RE = /^(I|Q|PIW|PQW)\d{1,2}(?:\.\d)?$/i;
 
+const WIRE_COLOR_RE = /^(BK|BN|BU|GN|GY|PK|RD|WH|YE|OG|VT|TQ|GNYE|SH)$/i;
+
 function norm(s: string): string {
   return s.toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+/**
+ * Preserves hyphens in wire numbers so "16-4" NEVER collides with "1-64"!
+ */
+function normWire(s: string): string {
+  return s.trim().toUpperCase().replace(/\s+/g, '');
+}
+
+/**
+ * Qualifies a device/terminal reference with its mounting location per IEC 81346:
+ * e.g. "-6X1:8" inside "+RIGID" becomes "+RIGID-6X1:8" (never collides with "+MAIN ENCLOSURE-6X1:8"!).
+ * References that already start with "+" keep their explicit enclosure prefix.
+ */
+function qualifyTarget(ref: string | undefined, location: string): string | undefined {
+  if (!ref) return undefined;
+  const trimmed = ref.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith('+')) return trimmed.toUpperCase();
+  if (trimmed.startsWith('-') && location) {
+    return `${cleanLocation(location)}${trimmed.toUpperCase()}`;
+  }
+  return trimmed.toUpperCase();
 }
 
 function centerOf(b: TextItemBox): [number, number] {
@@ -520,17 +546,22 @@ function parseTerminalStripColumns(
 
     // For each terminal pin, inspect the vertical column above & below!
     for (const tp of expandedPins) {
-      // Adaptive column width: half the distance to the closest neighboring pin (clamped 0.014..0.032)
+      // Adaptive column width: slightly under half the distance to the closest neighboring pin (clamped 0.008..0.028)
+      // Tight floor (0.008) prevents adjacent pins on dense encoder strips (-2X2, -6X1) from cross-bleeding!
       let minNeighborDx = 0.06;
       for (const other of expandedPins) {
         if (other === tp) continue;
         const dx = Math.abs(other.x - tp.x);
         if (dx > 0.005 && dx < minNeighborDx) minNeighborDx = dx;
       }
-      const colTol = Math.max(0.014, Math.min(0.032, minNeighborDx * 0.46));
+      const colTol = Math.max(0.008, Math.min(0.028, minNeighborDx * 0.44));
 
       const colItems = body.filter((item) => {
         if (item.id === tp.box.id) return false;
+        // Skip top 3-phase power rail jumpers (L1/L2/L3/PE) so they never pollute drive/encoder columns below
+        if (item.y < 0.16 && /(-1Q1|-13F2|-13PWR2|-4F1|-4PWR1|-PE)/i.test(item.text)) {
+          return false;
+        }
         const [ix] = centerOf(item);
         return Math.abs(ix - tp.x) <= colTol;
       });
@@ -567,8 +598,11 @@ function parseTerminalStripColumns(
             !signal &&
             txt.length >= 2 &&
             txt.length <= 42 &&
+            !WIRE_COLOR_RE.test(txt) &&
+            !/^\d{1,2}$/.test(txt) &&
+            !/^(24V|0V|VCC|NO|NC|COM|PE|SH)$/i.test(txt) &&
             (PLC_IO_ADDR_RE.test(txt) ||
-              /^[A-Z0-9_+-]+$/.test(txt) ||
+              /^[A-Z0-9_+-]{3,}$/.test(txt) ||
               /^\+[A-Z0-9 _-]+-[A-Z0-9_]+$/i.test(txt))
           ) {
             signal = item;
@@ -580,20 +614,28 @@ function parseTerminalStripColumns(
       const topInfo = parseSide(above);
       const botInfo = parseSide(below);
 
-      // Also check slightly wider for local device tag & description above/below (e.g. "-1S2 LIMIT SWITCH" sits slightly left of its wire!)
+      // Also check slightly wider for local device tag & description above/below
+      // (e.g. "-1S2 LIMIT SWITCH" sits slightly left of its wire; multi-pin encoders like "-2ENC1" or "-6ENC1" sit above a group of 4-8 pins!)
       let nearbyDevice = topInfo.device || botInfo.device;
       let nearbyDesc = '';
+      let devicePinLabel = '';
       if (!nearbyDevice && meta.kind !== 'remote-terminal') {
         const devCandidates = body
           .filter((item) => {
             const [ix, iy] = centerOf(item);
-            const dx = tp.x - ix; // EPLAN places device text just left of the vertical wire
+            const dx = tp.x - ix; // EPLAN places device text just left of the vertical wire (or centered above multi-pin boxes)
             const dy = Math.abs(iy - tp.y);
+            const isWideMultiPinDevice = /^-\d{1,3}(ENC|DRV|COLLECTOR|DL|AS)\d*$/i.test(
+              item.text.trim()
+            );
+            const minDx = isWideMultiPinDevice ? -0.14 : -0.045;
+            const maxDx = isWideMultiPinDevice ? 0.22 : 0.11;
+            const maxDy = isWideMultiPinDevice ? 0.42 : 0.36;
             return (
-              dx >= -0.045 &&
-              dx <= 0.11 &&
+              dx >= minDx &&
+              dx <= maxDx &&
               dy > 0.04 &&
-              dy < 0.36 &&
+              dy < maxDy &&
               DEVICE_TAG_RE.test(item.text.trim())
             );
           })
@@ -605,6 +647,14 @@ function parseTerminalStripColumns(
         nearbyDevice = devCandidates[0];
       }
 
+      // Check for an encoder/device pin label directly above the terminal pin (e.g. VCC, 0V, A, A', B, B', 0, 0', Z, SH)
+      const pinSigItem = above.find((a) =>
+        /^(VCC|0V|SH|A|A'|B|B'|Z|Z'|0|0'|NO|NC|COM|X1|X2|U1|V1|W1)$/i.test(a.text.trim())
+      );
+      if (pinSigItem) {
+        devicePinLabel = pinSigItem.text.trim();
+      }
+
       if (nearbyDevice) {
         const [dx, dy] = centerOf(nearbyDevice);
         const descLines = body
@@ -612,16 +662,16 @@ function parseTerminalStripColumns(
             if (t.id === nearbyDevice!.id || t.orientation !== 'horizontal') return false;
             const [tx, ty] = centerOf(t);
             return (
-              Math.abs(tx - dx) < 0.055 &&
-              ty > dy &&
-              ty < dy + 0.11 &&
+              Math.abs(tx - dx) < 0.075 &&
+              ty >= dy - 0.08 &&
+              ty < dy + 0.12 &&
               /[A-Z]{3,}/i.test(t.text) &&
               !STRIP_TAG_RE.test(t.text.trim())
             );
           })
           .sort((a, b) => a.y - b.y);
         nearbyDesc = descLines
-          .slice(0, 4)
+          .slice(0, 5)
           .map((d) => d.text.trim())
           .join(' ');
       }
@@ -687,6 +737,12 @@ function parseTerminalStripColumns(
 
       const eplanCol = Math.min(9, Math.max(0, Math.floor(tp.x * 10)));
 
+      const localDeviceLabel = nearbyDevice
+        ? devicePinLabel
+          ? `${nearbyDevice.text.trim()}:${devicePinLabel}`
+          : nearbyDevice.text.trim()
+        : undefined;
+
       hops.push({
         id: `ep-p${page.page}-${tp.strip}-${tp.pin}`,
         pdfPage: page.page,
@@ -697,7 +753,7 @@ function parseTerminalStripColumns(
         signalName,
         description: nearbyDesc || undefined,
         localTerminal: fullLocalTerminal,
-        localDevice: nearbyDevice?.text.trim(),
+        localDevice: localDeviceLabel,
         panelTarget,
         panelTargetRef,
         panelTargetPdfPage,
@@ -739,7 +795,7 @@ function parsePlcIoPage(
     const sorted = [...sideItems].sort((a, b) => a.y - b.y || a.x - b.x);
     for (const item of sorted) {
       const cy = item.y + item.h / 2;
-      const row = rows.find((r) => Math.abs(r[0].y + r[0].h / 2 - cy) < 0.013);
+      const row = rows.find((r) => Math.abs(r[0].y + r[0].h / 2 - cy) < 0.017);
       if (row) row.push(item);
       else rows.push([item]);
     }
@@ -989,22 +1045,32 @@ export function buildEplanIndex(pages: PageIndex[]): EplanIndex {
 }
 
 /**
- * Scores how well an EplanWireHop matches the user's query tokens (wire #, terminal, signal, device, or description)
+ * Scores how well an EplanWireHop matches the user's query tokens (wire #, terminal, signal, device, page description, or part list)
+ * Supports fuzzy typo & electrical alias matching (e.g. "caterpuller encoder" -> +CATERPILLAR -2ENC1 / -6ENC1).
  */
-function scoreHopMatch(hop: EplanWireHop, primary: string, tokens: string[]): number {
+function scoreHopMatch(
+  hop: EplanWireHop,
+  primary: string,
+  tokens: string[],
+  eplan: EplanIndex
+): number {
   const pNorm = norm(primary);
   if (!pNorm) return 0;
 
   let best = 0;
 
+  const isQueryWireNum = /^\d{1,2}-\d{1,3}[A-Z]?$/i.test(primary.trim());
+
   const checkExactOrContains = (field: string | undefined, exactPts: number, partPts: number) => {
     if (!field) return;
     const fUpper = field.toUpperCase();
     const fNorm = norm(field);
-    if (fUpper === primary.toUpperCase() || fNorm === pNorm) {
+    if (fUpper === primary.toUpperCase() || (!isQueryWireNum && fNorm === pNorm)) {
       best = Math.max(best, exactPts);
       return;
     }
+    // Never let a wire number like "16-4" falsely match a PLC address like "I16.4" via punctuation-stripped norm()
+    if (isQueryWireNum) return;
     // Check terminal suffix match: user searches "-26X1:2" or "26X1:2" vs "+MAIN ENCLOSURE-26X1:2"
     if (pNorm.length >= 3 && fNorm.endsWith(pNorm)) {
       best = Math.max(best, exactPts - 4);
@@ -1015,10 +1081,9 @@ function scoreHopMatch(hop: EplanWireHop, primary: string, tokens: string[]): nu
     }
   };
 
-  // Wire numbers must match EXACTLY (so searching "17-2" never falsely pulls in "17-20"!)
+  // Wire numbers must match EXACTLY (preserving hyphens so "16-4" NEVER matches "1-64" or "17-20"!)
   if (hop.wireNumber) {
-    const wNorm = norm(hop.wireNumber);
-    if (hop.wireNumber.toUpperCase() === primary.toUpperCase() || wNorm === pNorm) {
+    if (normWire(hop.wireNumber) === normWire(primary)) {
       best = Math.max(best, 120);
     }
   }
@@ -1028,34 +1093,54 @@ function scoreHopMatch(hop: EplanWireHop, primary: string, tokens: string[]): nu
   checkExactOrContains(hop.signalName, 110, 82);
   checkExactOrContains(hop.localDevice, 108, 80);
 
-  // Description & multi-word natural-language match (e.g. "Tangential Taping-1 Lid Open Switch")
+  // Build rich searchable text for natural-language & fuzzy multi-word matching
+  const pageMeta = eplan.pages.find((p) => p.pdfPage === hop.pdfPage);
+  const devBase = hop.localDevice?.split(':')[0]?.toUpperCase();
+  const partInfo = devBase ? eplan.parts[devBase] : undefined;
+
   const combinedText = [
     hop.description || '',
     hop.signalName || '',
+    hop.localDevice || '',
     hop.localTerminal || '',
     hop.panelTarget || '',
     hop.fieldTarget || '',
     hop.mountingLocation || '',
+    pageMeta?.description || '',
+    partInfo?.explanation || '',
   ]
     .join(' ')
     .toUpperCase();
 
-  const meaningfulTokens = tokens.filter((t) => norm(t).length >= 2);
-  if (meaningfulTokens.length > 0) {
+  // Split into individual words (ignoring combined multi-word primary)
+  const wordTokens = Array.from(
+    new Set(
+      tokens
+        .flatMap((t) => (t.includes(' ') ? t.split(/\s+/) : [t]))
+        .map((t) => t.trim())
+        .filter((t) => norm(t).length >= 2)
+    )
+  );
+
+  if (wordTokens.length > 0) {
     let matchedCount = 0;
-    for (const tok of meaningfulTokens) {
-      if (
-        combinedText.includes(tok.toUpperCase()) ||
-        norm(combinedText).includes(norm(tok))
-      ) {
+    let totalFuzzyScore = 0;
+    for (const tok of wordTokens) {
+      const fScore = fuzzyWordMatchScore(combinedText, tok);
+      if (fScore >= 72) {
         matchedCount++;
+        totalFuzzyScore += fScore;
+      } else if (norm(combinedText).includes(norm(tok)) && norm(tok).length >= 4) {
+        matchedCount++;
+        totalFuzzyScore += 75;
       }
     }
-    const ratio = matchedCount / meaningfulTokens.length;
+    const ratio = matchedCount / wordTokens.length;
     if (matchedCount >= 2 && ratio >= 0.6) {
-      best = Math.max(best, Math.round(70 + ratio * 35));
-    } else if (meaningfulTokens.length === 1 && matchedCount === 1 && norm(meaningfulTokens[0]).length >= 4) {
-      best = Math.max(best, 72);
+      const avgQuality = totalFuzzyScore / matchedCount;
+      best = Math.max(best, Math.round(72 + ratio * 30 + (avgQuality - 70) * 0.25));
+    } else if (wordTokens.length === 1 && matchedCount === 1 && norm(wordTokens[0]).length >= 4) {
+      best = Math.max(best, 74);
     }
   }
 
@@ -1077,12 +1162,25 @@ function stitchHopCluster(
   const isSpecificWire = (w?: string) =>
     !!w && /^\d{1,2}-\d{1,3}[A-Z]?$/i.test(w.trim());
 
-  const targetsMatch = (a?: string, b?: string): boolean => {
-    if (!a || !b) return false;
-    const na = norm(a);
-    const nb = norm(b);
-    if (na.length < 4 || nb.length < 4) return false;
-    return na === nb || na.endsWith(nb) || nb.endsWith(na);
+  // Strip optional PLC I/O suffix like " (I2.0)" before comparing IEC terminal tags
+  const cleanTag = (s: string) => s.replace(/\s*\([^)]*\)\s*$/, '').trim();
+
+  // Compare two IEC-81346 terminal tags WITH full enclosure & slot qualification
+  // so "+RIGID-6X1:8" NEVER matches "+MAIN ENCLOSURE-6X1:8", and "-15A1:8:0" NEVER matches "-15A1:4:0"!
+  const qualifiedTargetsMatch = (
+    refA: string | undefined,
+    locA: string,
+    refB: string | undefined,
+    locB: string
+  ): boolean => {
+    if (!refA || !refB) return false;
+    const qa = qualifyTarget(cleanTag(refA), locA);
+    const qb = qualifyTarget(cleanTag(refB), locB);
+    if (!qa || !qb) return false;
+    const na = norm(qa);
+    const nb = norm(qb);
+    if (na.length < 5 || nb.length < 5) return false;
+    return na === nb;
   };
 
   while (queue.length > 0 && cluster.size < MAX_CLUSTER) {
@@ -1093,24 +1191,25 @@ function stitchHopCluster(
 
       let linked = false;
 
-      // 1. Direct terminal cross-reference link! (e.g. "+MAIN ENCLOSURE-26X1:2" <-> localTerminal "+MAIN ENCLOSURE-26X1:2")
+      // 1. Direct enclosure-qualified terminal cross-reference link!
+      // e.g. "+MAIN ENCLOSURE-36X2:3" <-> localTerminal "+MAIN ENCLOSURE-36X2:3"
       if (
-        targetsMatch(cur.panelTarget, candidate.localTerminal) ||
-        targetsMatch(cur.fieldTarget, candidate.localTerminal) ||
-        targetsMatch(candidate.panelTarget, cur.localTerminal) ||
-        targetsMatch(candidate.fieldTarget, cur.localTerminal)
+        qualifiedTargetsMatch(cur.panelTarget, cur.mountingLocation, candidate.localTerminal, candidate.mountingLocation) ||
+        qualifiedTargetsMatch(cur.fieldTarget, cur.mountingLocation, candidate.localTerminal, candidate.mountingLocation) ||
+        qualifiedTargetsMatch(candidate.panelTarget, candidate.mountingLocation, cur.localTerminal, cur.mountingLocation) ||
+        qualifiedTargetsMatch(candidate.fieldTarget, candidate.mountingLocation, cur.localTerminal, cur.mountingLocation)
       ) {
         linked = true;
       }
 
-      // 2. Specific wire number match (e.g. "17-2" appears on Page 51, Page 36, and Page 25!)
+      // 2. Exact specific wire number match (preserving hyphen so "16-4" NEVER collides with "1-64"!)
       if (
         !linked &&
         isSpecificWire(cur.wireNumber) &&
         isSpecificWire(candidate.wireNumber) &&
-        norm(cur.wireNumber!) === norm(candidate.wireNumber!)
+        normWire(cur.wireNumber!) === normWire(candidate.wireNumber!)
       ) {
-        // Guard against wire numbers reused in completely unrelated Loader-1 vs Loader-2 enclosures unless directly referenced
+        // Guard against wire numbers reused in completely unrelated enclosures (e.g. +RIGID LOADER-1 vs +RIGID LOADER-2)
         const sameLoc = cur.mountingLocation === candidate.mountingLocation;
         const oneIsMain =
           cur.mountingLocation === '+MAIN ENCLOSURE' ||
@@ -1120,23 +1219,35 @@ function stitchHopCluster(
         }
       }
 
-      // 3. Exact non-power signal name match across connected pages (e.g. "LID_OP_SW_TT-1", "I4.3")
+      // 3. Exact non-power signal name match across connected sheets (e.g. "LID_OP_SW_TT-1", "CTR_MENC_CHA", "I2.0")
       if (
         !linked &&
         cur.signalName &&
         candidate.signalName &&
-        !/^(24VDC|0VDC|SF24V|SF0V)/i.test(cur.signalName)
+        !/^(24VDC|0VDC|SF24V|SF0V|24V|0V)/i.test(cur.signalName) &&
+        !/^(24VDC|0VDC|SF24V|SF0V|24V|0V)/i.test(candidate.signalName)
       ) {
-        const curSigs = cur.signalName.split('/').map((s) => norm(s));
-        const candSigs = candidate.signalName.split('/').map((s) => norm(s));
-        if (
-          curSigs.some(
-            (cs) =>
-              cs.length >= 3 &&
-              candSigs.some((ts) => ts.length >= 3 && (cs === ts || cs.endsWith(ts) || ts.endsWith(cs)))
-          )
-        ) {
-          linked = true;
+        const sameLoc = cur.mountingLocation === candidate.mountingLocation;
+        const oneIsMain =
+          cur.mountingLocation === '+MAIN ENCLOSURE' ||
+          candidate.mountingLocation === '+MAIN ENCLOSURE';
+        if (sameLoc || oneIsMain) {
+          const curSigs = cur.signalName
+            .split('/')
+            .map((s) => s.trim().toUpperCase().replace(/^\+[A-Z0-9 _-]+-/, ''));
+          const candSigs = candidate.signalName
+            .split('/')
+            .map((s) => s.trim().toUpperCase().replace(/^\+[A-Z0-9 _-]+-/, ''));
+          if (
+            curSigs.some(
+              (cs) =>
+                (cs.length >= 4 || PLC_IO_ADDR_RE.test(cs)) &&
+                !/^(24VDC|0VDC|SF24V|SF0V)/i.test(cs) &&
+                candSigs.some((ts) => cs === ts)
+            )
+          ) {
+            linked = true;
+          }
         }
       }
 
@@ -1164,7 +1275,7 @@ export function runEplanOfflineQuery(
   citedPages: number[];
 } {
   const scored = eplan.hops
-    .map((hop) => ({ hop, score: scoreHopMatch(hop, primary, tokens) }))
+    .map((hop) => ({ hop, score: scoreHopMatch(hop, primary, tokens, eplan) }))
     .filter((s) => s.score >= 70)
     .sort((a, b) => b.score - a.score || a.hop.pdfPage - b.hop.pdfPage);
 
@@ -1177,12 +1288,32 @@ export function runEplanOfflineQuery(
   const citedPagesSet = new Set<number>();
   const usedHopIds = new Set<string>();
 
-  for (const { hop: seed } of scored) {
+  // Diversify across enclosures/pages first (e.g. if both +CATERPILLAR -2ENC1 and +MAIN ENCLOSURE -6ENC1 match,
+  // ensure both devices appear instead of 8 pins from a single strip filling all slots!)
+  const pageUsageCount = new Map<number, number>();
+  const orderedSeeds = [...scored].sort((a, b) => {
+    const scoreDiff = b.score - a.score;
+    if (Math.abs(scoreDiff) > 8) return scoreDiff;
+    // Prefer hops that bridge across enclosures (panelTarget/fieldTarget pointing to another sheet)
+    const aBridge = a.hop.panelTargetPdfPage || a.hop.fieldTargetPdfPage ? 1 : 0;
+    const bBridge = b.hop.panelTargetPdfPage || b.hop.fieldTargetPdfPage ? 1 : 0;
+    if (bBridge !== aBridge) return bBridge - aBridge;
+    return a.hop.pdfPage - b.hop.pdfPage;
+  });
+
+  for (const { hop: seed } of orderedSeeds) {
     if (usedHopIds.has(seed.id)) continue;
-    if (connections.length >= 6) break;
+    if (connections.length >= 8) break;
+    // Limit to at most 4 pins from the same single-page strip when other matching pages exist
+    const samePageUsed = pageUsageCount.get(seed.pdfPage) || 0;
+    const hasOtherUnvisitedPages = orderedSeeds.some(
+      (s) => !usedHopIds.has(s.hop.id) && s.hop.pdfPage !== seed.pdfPage
+    );
+    if (samePageUsed >= 4 && hasOtherUnvisitedPages) continue;
 
     const cluster = stitchHopCluster(seed, eplan.hops);
     for (const c of cluster) usedHopIds.add(c.id);
+    pageUsageCount.set(seed.pdfPage, samePageUsed + 1);
 
     // Order cluster hops logically: Field Box -> Main Enclosure Remote Terminal -> Panel PLC/Relay
     const rankHop = (h: EplanWireHop) => {

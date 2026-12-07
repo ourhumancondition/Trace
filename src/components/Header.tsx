@@ -38,6 +38,9 @@ export function Header({
   const hasKey =
     pbStatus.hasSharedKey || settings.geminiApiKey.trim().length > 0;
   const usingGemini = isOnline && !settings.forceOffline && hasKey;
+  const isSampleProject =
+    !!project &&
+    (/sample/i.test(project.name) || /sample/i.test(project.fileName));
 
   return (
     <header className="flex h-14 shrink-0 items-center justify-between border-b border-slate-800/90 bg-slate-950/95 px-3 sm:px-4 backdrop-blur">
@@ -52,14 +55,32 @@ export function Header({
               WireTrace
             </span>
             {project && (
-              <span className="hidden md:inline-block truncate max-w-[260px] rounded-md bg-slate-900 border border-slate-800 px-2 py-0.5 text-xs font-mono text-slate-300">
-                {project.name} · {project.pageCount}p
-              </span>
+              <button
+                type="button"
+                onClick={onOpenLibrary}
+                title="Click to switch or upload schematics"
+                className="hidden md:inline-flex items-center gap-1.5 rounded-md bg-slate-900 border border-slate-800 hover:border-slate-700 px-2 py-0.5 text-xs font-mono text-slate-300 cursor-pointer"
+              >
+                <span className="truncate max-w-[200px]">{project.name}</span>
+                <span
+                  className={`shrink-0 rounded px-1.5 py-0.2 text-[10px] font-bold ${
+                    isSampleProject
+                      ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                      : 'bg-slate-800 text-cyan-300'
+                  }`}
+                >
+                  {isSampleProject
+                    ? `SAMPLE · ${project.pageCount}p`
+                    : `${project.pageCount}p`}
+                </span>
+              </button>
             )}
           </div>
           <p className="truncate text-[11px] text-slate-400 hidden sm:block">
             {project
-              ? `${project.fileName} · Saved offline`
+              ? `${project.fileName} · ${project.pageCount} ${
+                  project.pageCount === 1 ? 'page' : 'pages'
+                } · Saved offline`
               : 'PDF Schematic Terminal Finder'}
           </p>
         </div>
