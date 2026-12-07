@@ -18,6 +18,7 @@ interface WireIndexPanelProps {
   preIndexStatus: string;
   onPreIndexWithGemini: () => void;
   onSelectConnection: (conn: WireConnection) => void;
+  onDeleteConnection: (conn: WireConnection) => void;
 }
 
 export function WireIndexPanel({
@@ -28,6 +29,7 @@ export function WireIndexPanel({
   preIndexStatus,
   onPreIndexWithGemini,
   onSelectConnection,
+  onDeleteConnection,
 }: WireIndexPanelProps) {
   const [filter, setFilter] = useState('');
 
@@ -121,7 +123,7 @@ export function WireIndexPanel({
           </div>
         ) : (
           filtered.map((conn) => (
-            <button
+            <div
               key={conn.id}
               onClick={() => onSelectConnection(conn)}
               className="w-full text-left rounded-xl border border-slate-800/90 bg-slate-900/60 p-3 hover:border-cyan-500/50 hover:bg-slate-900 transition cursor-pointer"
@@ -148,15 +150,25 @@ export function WireIndexPanel({
                 </span>
               </div>
 
-              <div className="mt-1.5 flex items-center justify-between text-[10px] text-slate-500">
-                <span className="truncate">{conn.wireSpec || 'Tap to view on schematic'}</span>
-                <span className="uppercase tracking-wider font-semibold text-slate-400 shrink-0 ml-2">
+              <div className="mt-2 flex items-center justify-between gap-2 text-[10px] text-slate-500">
+                <span className="truncate">
                   {conn.origin === 'gemini' || conn.origin === 'offline-cache'
                     ? 'AI Cached'
                     : 'Local Scan'}
+                  {conn.wireSpec ? ` · ${conn.wireSpec}` : ''}
                 </span>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDeleteConnection(conn);
+                  }}
+                  className="shrink-0 rounded-md border border-rose-500/50 bg-rose-500/10 px-2 py-0.5 text-[11px] font-semibold text-rose-400 hover:bg-rose-500/20 hover:text-rose-300 transition cursor-pointer"
+                >
+                  Delete
+                </button>
               </div>
-            </button>
+            </div>
           ))
         )}
       </div>

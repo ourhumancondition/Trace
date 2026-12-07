@@ -394,6 +394,29 @@ export async function downloadPocketBasePdf(pdfUrl: string): Promise<ArrayBuffer
   return res.arrayBuffer();
 }
 
+export async function deletePocketBaseWireTrace(
+  schematicId: string,
+  conn: Pick<WireConnection, 'id' | 'source' | 'destination' | 'wireTag'>
+): Promise<void> {
+  // If id is already a PocketBase record id ("pb-<id>"), delete directly
+  if (conn.id.startsWith('pb-')) {
+    const pbId = conn.id.slice(3);
+    try {
+      await pb.collection('wire_traces').delete(pbId);
+      return;
+    } catch {
+      // fall through to dedupe_key lookup
+    }
+  }
+  const dedupeKey = buildTraceDedupeKey(schematicId, conn).replace(/"/g, '');
+  const existing = await pb
+    .collection('wire_traces')
+    .getList(1, 5, { filter: `dedupe_key="${dedupeKey}"` });
+  for (const row of existing.items) {
+    await pb.collection('wire_traces').delete(row.id);
+  }
+}
+
 export async function deletePocketBaseSchematic(clientId: string): Promise<void> {
   // Delete schematic row
   const sch = await pb.collection('schematics').getList<PbSchematicRecord>(1, 1, {

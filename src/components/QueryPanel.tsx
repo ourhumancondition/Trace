@@ -24,6 +24,7 @@ interface QueryPanelProps {
   statusMessage: string;
   onAskQuestion: (question: string) => void;
   onJumpToPage: (page: number, highlights: HighlightBox[]) => void;
+  onDeleteAnswer: (answerId: string) => void;
   onClearHistory: () => void;
 }
 
@@ -33,6 +34,7 @@ export function QueryPanel({
   statusMessage,
   onAskQuestion,
   onJumpToPage,
+  onDeleteAnswer,
   onClearHistory,
 }: QueryPanelProps) {
   const [input, setInput] = useState('');
@@ -198,6 +200,7 @@ export function QueryPanel({
                 key={answer.id}
                 answer={answer}
                 onJumpToPage={onJumpToPage}
+                onDelete={() => onDeleteAnswer(answer.id)}
               />
             ))}
           </>
@@ -210,9 +213,11 @@ export function QueryPanel({
 function AnswerCard({
   answer,
   onJumpToPage,
+  onDelete,
 }: {
   answer: TraceAnswer;
   onJumpToPage: (page: number, highlights: HighlightBox[]) => void;
+  onDelete: () => void;
 }) {
   const isGemini = answer.engine === 'gemini';
 
@@ -276,22 +281,36 @@ function AnswerCard({
           </div>
         )}
 
-        {/* Cited Pages Bar */}
-        {answer.citedPages.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5 pt-1">
-            <span className="text-[11px] text-slate-500">View on schematic:</span>
-            {answer.citedPages.map((p) => (
-              <button
-                key={p}
-                onClick={() => onJumpToPage(p, answer.highlights)}
-                className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-2.5 py-1 text-xs font-mono font-medium text-cyan-300 hover:bg-cyan-500/20 transition cursor-pointer"
-              >
-                <MapPin className="h-3 w-3" />
-                Page {p}
-              </button>
-            ))}
+        {/* Cited Pages Bar + Bottom-Right Delete Button */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {answer.citedPages.length > 0 && (
+              <>
+                <span className="text-[11px] text-slate-500">
+                  View on schematic:
+                </span>
+                {answer.citedPages.map((p) => (
+                  <button
+                    key={p}
+                    onClick={() => onJumpToPage(p, answer.highlights)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-2.5 py-1 text-xs font-mono font-medium text-cyan-300 hover:bg-cyan-500/20 transition cursor-pointer"
+                  >
+                    <MapPin className="h-3 w-3" />
+                    Page {p}
+                  </button>
+                ))}
+              </>
+            )}
           </div>
-        )}
+
+          <button
+            type="button"
+            onClick={onDelete}
+            className="ml-auto rounded-md border border-rose-500/50 bg-rose-500/10 px-2.5 py-1 text-[11px] font-semibold text-rose-400 hover:bg-rose-500/20 hover:text-rose-300 transition cursor-pointer"
+          >
+            Delete
+          </button>
+        </div>
       </div>
     </div>
   );

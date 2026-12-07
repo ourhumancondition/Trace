@@ -39,6 +39,7 @@ import {
 import {
   checkPocketBaseAndLoadSettings,
   deletePocketBaseSchematic,
+  deletePocketBaseWireTrace,
   downloadPocketBasePdf,
   fetchAllFromPocketBase,
   OFFLINE_PB_STATUS,
@@ -758,6 +759,40 @@ export default function App() {
     await persistProject(updated);
   };
 
+  const handleDeleteAnswer = async (answerId: string) => {
+    if (!activeProject) return;
+    const remaining = activeProject.chatHistory.filter((a) => a.id !== answerId);
+    const updated: SchematicProject = {
+      ...activeProject,
+      chatHistory: remaining,
+    };
+    setHighlights(remaining[0]?.highlights || []);
+    await persistProject(updated);
+  };
+
+  const handleDeleteConnection = async (conn: WireConnection) => {
+    if (!activeProject) return;
+    const remaining = activeProject.cachedConnections.filter(
+      (c) => c.id !== conn.id
+    );
+    const updated: SchematicProject = {
+      ...activeProject,
+      cachedConnections: remaining,
+    };
+    await persistProject(updated);
+
+    if (isOnline && pbStatus.collectionsReady) {
+      void deletePocketBaseWireTrace(activeProject.id, conn)
+        .then(() => {
+          setPbStatus((prev) => ({
+            ...prev,
+            traceRowCount: Math.max(0, prev.traceRowCount - 1),
+          }));
+        })
+        .catch(() => undefined);
+    }
+  };
+
   return (
     <div className="flex h-full flex-col bg-[#0b1120] text-slate-100">
       <Header
@@ -942,6 +977,7 @@ export default function App() {
                   statusMessage={traceStatus}
                   onAskQuestion={(q) => void handleAskQuestion(q)}
                   onJumpToPage={handleJumpToPage}
+                  onDeleteAnswer={(id) => void handleDeleteAnswer(id)}
                   onClearHistory={() => void handleClearHistory()}
                 />
               </div>
@@ -963,6 +999,7 @@ export default function App() {
                   preIndexStatus={preIndexStatus}
                   onPreIndexWithGemini={() => void handlePreIndexWithGemini()}
                   onSelectConnection={handleSelectConnectionFromIndex}
+                  onDeleteConnection={(c) => void handleDeleteConnection(c)}
                 />
               </div>
             </div>

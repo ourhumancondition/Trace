@@ -7,7 +7,6 @@ import {
   Loader2,
   RefreshCw,
   Sparkles,
-  Trash2,
   Upload,
   X,
 } from 'lucide-react';
@@ -186,7 +185,7 @@ export function LibraryDrawer({
                       : 'border-slate-800 bg-slate-900/60 hover:border-slate-700 hover:bg-slate-900'
                   }`}
                 >
-                  <div className="flex min-w-0 items-start gap-2.5">
+                  <div className="flex min-w-0 flex-1 items-start gap-2.5">
                     <div
                       className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
                         active
@@ -196,7 +195,7 @@ export function LibraryDrawer({
                     >
                       <FileText className="h-4 w-4" />
                     </div>
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1">
                       <p className="truncate text-sm font-semibold text-slate-100">
                         {p.name}
                       </p>
@@ -211,51 +210,53 @@ export function LibraryDrawer({
                         {p.pageCount} {p.pageCount === 1 ? 'page' : 'pages'} ·{' '}
                         {formatSize(p.fileSize)}
                       </p>
-                      <div className="mt-1.5 flex flex-wrap gap-1">
-                        {p.isShared && (
-                          <span className="inline-flex items-center gap-1 rounded bg-cyan-500/15 border border-cyan-500/30 px-1.5 py-0.5 text-[10px] font-medium text-cyan-300">
-                            <Cloud className="h-2.5 w-2.5" /> Shared
+                      <div className="mt-2 flex items-end justify-between gap-2">
+                        <div className="flex flex-wrap gap-1">
+                          {p.isShared && (
+                            <span className="inline-flex items-center gap-1 rounded bg-cyan-500/15 border border-cyan-500/30 px-1.5 py-0.5 text-[10px] font-medium text-cyan-300">
+                              <Cloud className="h-2.5 w-2.5" /> Shared
+                            </span>
+                          )}
+                          {p.remoteOnly && (
+                            <span className="inline-flex items-center gap-1 rounded bg-violet-500/15 border border-violet-500/30 px-1.5 py-0.5 text-[10px] font-medium text-violet-300">
+                              <Download className="h-2.5 w-2.5" /> Tap to Sync Offline
+                            </span>
+                          )}
+                          {p.eplan?.detected && (
+                            <span className="rounded bg-amber-500/15 border border-amber-500/30 px-1.5 py-0.5 text-[10px] font-mono font-medium text-amber-300">
+                              EPLAN · {p.eplan.locations.length} Enclosures
+                            </span>
+                          )}
+                          {p.aiIndexedAt && (
+                            <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
+                              <Sparkles className="h-2.5 w-2.5" /> AI Pre-Indexed
+                            </span>
+                          )}
+                          {p.isScannedPdf && (
+                            <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 text-[10px] font-medium text-cyan-300">
+                              {p.pages.some((pg) => pg.ocrCompleted)
+                                ? 'OCR Ready'
+                                : 'Scanned PDF'}
+                            </span>
+                          )}
+                          <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">
+                            {p.cachedConnections.length} wires indexed
                           </span>
-                        )}
-                        {p.remoteOnly && (
-                          <span className="inline-flex items-center gap-1 rounded bg-violet-500/15 border border-violet-500/30 px-1.5 py-0.5 text-[10px] font-medium text-violet-300">
-                            <Download className="h-2.5 w-2.5" /> Tap to Sync Offline
-                          </span>
-                        )}
-                        {p.eplan?.detected && (
-                          <span className="rounded bg-amber-500/15 border border-amber-500/30 px-1.5 py-0.5 text-[10px] font-mono font-medium text-amber-300">
-                            EPLAN · {p.eplan.locations.length} Enclosures
-                          </span>
-                        )}
-                        {p.aiIndexedAt && (
-                          <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
-                            <Sparkles className="h-2.5 w-2.5" /> AI Pre-Indexed
-                          </span>
-                        )}
-                        {p.isScannedPdf && (
-                          <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 text-[10px] font-medium text-cyan-300">
-                            {p.pages.some((pg) => pg.ocrCompleted)
-                              ? 'OCR Ready'
-                              : 'Scanned PDF'}
-                          </span>
-                        )}
-                        <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">
-                          {p.cachedConnections.length} wires indexed
-                        </span>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDeleteProject(p.id);
+                          }}
+                          className="shrink-0 rounded-md border border-rose-500/50 bg-rose-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-rose-400 hover:bg-rose-500/20 hover:text-rose-300 transition cursor-pointer"
+                        >
+                          Delete
+                        </button>
                       </div>
                     </div>
                   </div>
-
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onDeleteProject(p.id);
-                    }}
-                    title="Delete schematic"
-                    className="rounded-lg p-1.5 text-slate-500 hover:bg-rose-500/15 hover:text-rose-400 transition cursor-pointer"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
                 </div>
               );
             })
