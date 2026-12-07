@@ -1,24 +1,30 @@
 import { useRef, useState } from 'react';
 import {
+  Cloud,
+  Download,
   FileText,
   FlaskConical,
   Loader2,
+  RefreshCw,
   Sparkles,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
-import type { SchematicProject } from '../types/schematic';
+import type { CloudStatus, SchematicProject } from '../types/schematic';
 
 interface LibraryDrawerProps {
   open: boolean;
   projects: SchematicProject[];
   activeProjectId: string | null;
+  cloudStatus: CloudStatus;
   isUploading: boolean;
   uploadStatus: string;
+  isSyncingCloud: boolean;
   onClose: () => void;
   onUploadFile: (file: File) => void;
   onLoadSample: () => void;
+  onRefreshCloud: () => void;
   onSelectProject: (id: string) => void;
   onDeleteProject: (id: string) => void;
 }
@@ -33,11 +39,14 @@ export function LibraryDrawer({
   open,
   projects,
   activeProjectId,
+  cloudStatus,
   isUploading,
   uploadStatus,
+  isSyncingCloud,
   onClose,
   onUploadFile,
   onLoadSample,
+  onRefreshCloud,
   onSelectProject,
   onDeleteProject,
 }: LibraryDrawerProps) {
@@ -66,15 +75,31 @@ export function LibraryDrawer({
               Schematic Library
             </h2>
             <p className="text-xs text-slate-400">
-              Stored locally on your device for offline access
+              {cloudStatus.hasBlobStorage
+                ? 'Synced for everyone + cached locally offline'
+                : 'Stored locally on your device for offline access'}
             </p>
           </div>
-          <button
-            onClick={onClose}
-            className="rounded-lg border border-slate-800 bg-slate-900 p-1.5 text-slate-400 hover:text-white cursor-pointer"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex items-center gap-1.5">
+            {cloudStatus.hasBlobStorage && (
+              <button
+                onClick={onRefreshCloud}
+                disabled={isSyncingCloud}
+                title="Refresh shared schematics"
+                className="rounded-lg border border-slate-800 bg-slate-900 p-1.5 text-cyan-400 hover:text-cyan-300 disabled:opacity-50 cursor-pointer"
+              >
+                <RefreshCw
+                  className={`h-4 w-4 ${isSyncingCloud ? 'animate-spin' : ''}`}
+                />
+              </button>
+            )}
+            <button
+              onClick={onClose}
+              className="rounded-lg border border-slate-800 bg-slate-900 p-1.5 text-slate-400 hover:text-white cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         {/* Upload Zone */}
@@ -186,6 +211,16 @@ export function LibraryDrawer({
                         {formatSize(p.fileSize)}
                       </p>
                       <div className="mt-1.5 flex flex-wrap gap-1">
+                        {p.isShared && (
+                          <span className="inline-flex items-center gap-1 rounded bg-cyan-500/15 border border-cyan-500/30 px-1.5 py-0.5 text-[10px] font-medium text-cyan-300">
+                            <Cloud className="h-2.5 w-2.5" /> Shared
+                          </span>
+                        )}
+                        {p.remoteOnly && (
+                          <span className="inline-flex items-center gap-1 rounded bg-violet-500/15 border border-violet-500/30 px-1.5 py-0.5 text-[10px] font-medium text-violet-300">
+                            <Download className="h-2.5 w-2.5" /> Tap to Sync Offline
+                          </span>
+                        )}
                         {p.eplan?.detected && (
                           <span className="rounded bg-amber-500/15 border border-amber-500/30 px-1.5 py-0.5 text-[10px] font-mono font-medium text-amber-300">
                             EPLAN · {p.eplan.locations.length} Enclosures

@@ -146,6 +146,14 @@ export interface TraceAnswer {
   modelUsed?: string;
 }
 
+export interface CloudStatus {
+  cloudEnabled: boolean;
+  hasBlobStorage: boolean;
+  hasSharedKey: boolean;
+  keySource: 'env' | 'shared' | 'none';
+  geminiModel: string;
+}
+
 export interface SchematicProject {
   id: string;
   name: string;
@@ -161,6 +169,10 @@ export interface SchematicProject {
   chatHistory: TraceAnswer[];
   isScannedPdf: boolean;
   aiIndexedAt?: number;
+  /** True when synced to shared cloud library for everyone */
+  isShared?: boolean;
+  /** True when the PDF binary is not yet cached locally in IndexedDB (tap to download & cache offline) */
+  remoteOnly?: boolean;
 }
 
 export interface AppSettings {

@@ -7,12 +7,13 @@ import {
   WifiOff,
   Download,
 } from 'lucide-react';
-import type { AppSettings, SchematicProject } from '../types/schematic';
+import type { AppSettings, CloudStatus, SchematicProject } from '../types/schematic';
 
 interface HeaderProps {
   project: SchematicProject | null;
   projectCount: number;
   isOnline: boolean;
+  cloudStatus: CloudStatus;
   settings: AppSettings;
   canInstallPwa: boolean;
   onInstallPwa: () => void;
@@ -25,6 +26,7 @@ export function Header({
   project,
   projectCount,
   isOnline,
+  cloudStatus,
   settings,
   canInstallPwa,
   onInstallPwa,
@@ -32,7 +34,8 @@ export function Header({
   onOpenSettings,
   onToggleForceOffline,
 }: HeaderProps) {
-  const hasKey = settings.geminiApiKey.trim().length > 0;
+  const hasKey =
+    cloudStatus.hasSharedKey || settings.geminiApiKey.trim().length > 0;
   const usingGemini = isOnline && !settings.forceOffline && hasKey;
 
   return (
@@ -84,7 +87,9 @@ export function Header({
           {usingGemini ? (
             <>
               <Sparkles className="h-3.5 w-3.5 shrink-0" />
-              <span className="hidden sm:inline">Gemini Vision</span>
+              <span className="hidden sm:inline">
+                {cloudStatus.hasSharedKey ? 'Gemini · Shared' : 'Gemini Vision'}
+              </span>
               <span className="sm:hidden">Gemini</span>
             </>
           ) : (

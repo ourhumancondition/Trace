@@ -131,35 +131,55 @@ function resolveHighlightsFromTerms(
 }
 
 async function callGeminiJson<T>(
-  apiKey: string,
-  model: string,
-  parts: GeminiPart[],
-  schema: Record<string, unknown>,
-  timeoutMs = 45000
+  options: {
+    useSharedProxy: boolean;
+    apiKey: string;
+    model: string;
+    parts: GeminiPart[];
+    schema: Record<string, unknown>;
+    timeoutMs?: number;
+  }
 ): Promise<T> {
+  const { useSharedProxy, apiKey, model, parts, schema, timeoutMs = 45000 } = options;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    const url = `${GEMINI_API_BASE}/${encodeURIComponent(
-      model
-    )}:generateContent?key=${encodeURIComponent(apiKey.trim())}`;
+    let response: Response;
 
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      signal: controller.signal,
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts }],
-        generationConfig: {
-          temperature: 0.1,
-          responseMimeType: 'application/json',
+    if (useSharedProxy) {
+      response = await fetch('/api/gemini', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          model,
+          parts,
           responseSchema: schema,
+          temperature: 0.1,
+        }),
+      });
+    } else {
+      const url = `${GEMINI_API_BASE}/${encodeURIComponent(
+        model
+      )}:generateContent?key=${encodeURIComponent(apiKey.trim())}`;
+
+      response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
         },
-      }),
-    });
+        signal: controller.signal,
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts }],
+          generationConfig: {
+            temperature: 0.1,
+            responseMimeType: 'application/json',
+            responseSchema: schema,
+          },
+        }),
+      });
+    }
 
     if (!response.ok) {
       const errBody = await response.text().catch(() => '');
@@ -238,9 +258,18 @@ export async function traceSchematicQuestion(params: {
   pdfData: ArrayBuffer;
   question: string;
   settings: AppSettings;
+  useSharedKey?: boolean;
   onStatus?: (status: string) => void;
 }): Promise<TraceAnswer> {
-  const { project, pdfDoc, pdfData, question, settings, onStatus } = params;
+  const {
+    project,
+    pdfDoc,
+    pdfData,
+    question,
+    settings,
+    useSharedKey = false,
+    onStatus,
+  } = params;
 
   // Check offline conditions immediately
   if (settings.forceOffline) {
@@ -257,7 +286,10 @@ export async function traceSchematicQuestion(params: {
     );
   }
 
-  if (!settings.geminiApiKey.trim()) {
+  const hasLocalKey = settings.geminiApiKey.trim().length > 0;
+  const shouldUseProxy = useSharedKey && !hasLocalKey;
+
+  if (!useSharedKey && !hasLocalKey) {
     onStatus?.('No Gemini API key configured — using local offline tracer…');
     return runOfflineTrace(
       project,
@@ -351,10 +383,11 @@ TASK:
 
     parts.push({ text: systemPrompt });
 
-    // For compact PDFs (<= 12 pages and <= 8MB), send native PDF directly;
-    // For large multi-sheet industrial machinery books (e.g. 144 pages!), send crisp high-res images of ONLY the candidate pages!
+    // Keep serverless proxy payload well below Vercel's 4.5MB limit (~2.4MB raw PDF max when proxied);
+    // for larger PDFs or multi-sheet EPLAN books, render crisp high-res JPEGs of only candidate pages!
+    const maxNativeBytes = shouldUseProxy ? 2.2 * 1024 * 1024 : 8 * 1024 * 1024;
     const useNativePdf =
-      project.pageCount <= 12 && pdfData.byteLength <= 8 * 1024 * 1024;
+      project.pageCount <= 10 && pdfData.byteLength <= maxNativeBytes;
     if (useNativePdf) {
       parts.push({
         inline_data: {
@@ -363,12 +396,14 @@ TASK:
         },
       });
     } else {
-      for (const pNum of candidatePages) {
+      const pageLimit = shouldUseProxy ? 4 : 6;
+      const targetDim = shouldUseProxy ? 1650 : 2200;
+      for (const pNum of candidatePages.slice(0, pageLimit)) {
         const pm = project.eplan?.pages.find((pg) => pg.pdfPage === pNum);
         onStatus?.(
           `Rendering PDF Pg ${pNum}${pm ? ` (${pm.mountingLocation} / ${pm.logicalPage})` : ''} for Gemini Vision…`
         );
-        const rendered = await renderPageToImageBase64(pdfDoc, pNum, 2200, 'image/jpeg');
+        const rendered = await renderPageToImageBase64(pdfDoc, pNum, targetDim, 'image/jpeg');
         parts.push({
           text: `High-resolution image of PDF Page ${pNum}${
             pm ? ` [${pm.mountingLocation} / Sheet ${pm.logicalPage}: ${pm.description}]` : ''
@@ -414,12 +449,13 @@ TASK:
 
     onStatus?.(`Tracing schematic with ${settings.geminiModel}…`);
 
-    const parsed = await callGeminiJson<GeminiTracePayload>(
-      settings.geminiApiKey,
-      settings.geminiModel,
+    const parsed = await callGeminiJson<GeminiTracePayload>({
+      useSharedProxy: shouldUseProxy,
+      apiKey: settings.geminiApiKey,
+      model: settings.geminiModel,
       parts,
-      TRACE_RESPONSE_SCHEMA
-    );
+      schema: TRACE_RESPONSE_SCHEMA,
+    });
 
     const connections: WireConnection[] = (parsed.connections || []).map(
       (c, idx) => ({
@@ -523,12 +559,23 @@ export async function preIndexSchematicWithGemini(params: {
   pdfDoc: LoadedPdf;
   pdfData: ArrayBuffer;
   settings: AppSettings;
+  useSharedKey?: boolean;
   onStatus?: (status: string) => void;
 }): Promise<WireConnection[]> {
-  const { project, pdfDoc, pdfData, settings, onStatus } = params;
+  const {
+    project,
+    pdfDoc,
+    pdfData,
+    settings,
+    useSharedKey = false,
+    onStatus,
+  } = params;
 
-  if (!settings.geminiApiKey.trim()) {
-    throw new Error('Please add your Gemini API key in Settings first.');
+  const hasLocalKey = settings.geminiApiKey.trim().length > 0;
+  const shouldUseProxy = useSharedKey && !hasLocalKey;
+
+  if (!useSharedKey && !hasLocalKey) {
+    throw new Error('Please add a Gemini API key in Settings first.');
   }
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     throw new Error('Connect to the internet to pre-index with Gemini.');
@@ -551,7 +598,8 @@ Be thorough and accurate.`,
     },
   ];
 
-  if (project.pageCount <= 12 && pdfData.byteLength <= 8 * 1024 * 1024) {
+  const maxNativeBytes = shouldUseProxy ? 2.2 * 1024 * 1024 : 8 * 1024 * 1024;
+  if (project.pageCount <= 10 && pdfData.byteLength <= maxNativeBytes) {
     parts.push({
       inline_data: {
         mime_type: 'application/pdf',
@@ -559,6 +607,8 @@ Be thorough and accurate.`,
       },
     });
   } else {
+    const pageLimit = shouldUseProxy ? 6 : 10;
+    const targetDim = shouldUseProxy ? 1500 : 1800;
     // Prioritize EPLAN Remote Terminal & PLC I/O pages for huge multi-sheet books
     const prioritized = project.eplan?.detected
       ? project.eplan.pages
@@ -574,9 +624,9 @@ Be thorough and accurate.`,
             return rank(a.kind) - rank(b.kind) || a.pdfPage - b.pdfPage;
           })
           .map((p) => p.pdfPage)
-          .slice(0, 10)
+          .slice(0, pageLimit)
       : Array.from(
-          { length: Math.min(project.pageCount, 8) },
+          { length: Math.min(project.pageCount, pageLimit) },
           (_, i) => i + 1
         );
 
@@ -584,7 +634,7 @@ Be thorough and accurate.`,
       const p = prioritized[i];
       const pm = project.eplan?.pages.find((pg) => pg.pdfPage === p);
       onStatus?.(`Rendering page ${p} (${i + 1}/${prioritized.length})…`);
-      const img = await renderPageToImageBase64(pdfDoc, p, 1800, 'image/jpeg');
+      const img = await renderPageToImageBase64(pdfDoc, p, targetDim, 'image/jpeg');
       parts.push({
         text: `PDF Page ${p}${
           pm ? ` [${pm.mountingLocation} / Sheet ${pm.logicalPage}: ${pm.description}]` : ''
@@ -606,13 +656,14 @@ Be thorough and accurate.`,
       notes?: string;
       confidence: 'high' | 'medium' | 'low';
     }>;
-  }>(
-    settings.geminiApiKey,
-    settings.geminiModel,
+  }>({
+    useSharedProxy: shouldUseProxy,
+    apiKey: settings.geminiApiKey,
+    model: settings.geminiModel,
     parts,
-    FULL_INDEX_SCHEMA,
-    60000
-  );
+    schema: FULL_INDEX_SCHEMA,
+    timeoutMs: 60000,
+  });
 
   return (parsed.connections || []).map((c, idx) => ({
     id: `ai-idx-${Date.now()}-${idx}`,

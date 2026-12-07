@@ -1,43 +1,93 @@
 import { useEffect, useState } from 'react';
 import {
   Check,
+  Cloud,
+  CloudOff,
   ExternalLink,
   Eye,
   EyeOff,
+  Globe,
   KeyRound,
+  Loader2,
   Smartphone,
   Sparkles,
   WifiOff,
   X,
 } from 'lucide-react';
-import type { AppSettings } from '../types/schematic';
+import type { AppSettings, CloudStatus } from '../types/schematic';
 
 interface SettingsModalProps {
   open: boolean;
   settings: AppSettings;
-  onSave: (next: AppSettings) => void;
+  cloudStatus: CloudStatus;
+  onSaveLocal: (next: AppSettings) => void;
+  onSaveShared: (params: {
+    geminiApiKey?: string;
+    geminiModel: string;
+    clearKey?: boolean;
+  }) => Promise<{ ok: boolean; error?: string }>;
   onClose: () => void;
 }
 
 export function SettingsModal({
   open,
   settings,
-  onSave,
+  cloudStatus,
+  onSaveLocal,
+  onSaveShared,
   onClose,
 }: SettingsModalProps) {
   const [draft, setDraft] = useState<AppSettings>(settings);
   const [showKey, setShowKey] = useState(false);
+  const [savingShared, setSavingShared] = useState(false);
+  const [sharedFeedback, setSharedFeedback] = useState<{
+    type: 'ok' | 'err';
+    msg: string;
+  } | null>(null);
 
   useEffect(() => {
-    if (open) setDraft(settings);
+    if (open) {
+      setDraft(settings);
+      setSharedFeedback(null);
+    }
   }, [open, settings]);
 
   if (!open) return null;
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
-    onSave(draft);
+    onSaveLocal(draft);
     onClose();
+  };
+
+  const handleSaveForEveryone = async () => {
+    setSavingShared(true);
+    setSharedFeedback(null);
+    try {
+      const res = await onSaveShared({
+        geminiApiKey: draft.geminiApiKey.trim() || undefined,
+        geminiModel: draft.geminiModel.trim() || 'gemini-3.5-flash-lite',
+      });
+      if (res.ok) {
+        // Also persist local toggles & model, and clear local key copy so everyone uses the server key
+        onSaveLocal({
+          ...draft,
+          geminiApiKey: '',
+        });
+        setDraft((prev) => ({ ...prev, geminiApiKey: '' }));
+        setSharedFeedback({
+          type: 'ok',
+          msg: 'Saved server-side! Anyone who opens this URL can now use Gemini Vision automatically.',
+        });
+      } else {
+        setSharedFeedback({
+          type: 'err',
+          msg: res.error || 'Could not save shared key.',
+        });
+      }
+    } finally {
+      setSavingShared(false);
+    }
   };
 
   return (
@@ -60,6 +110,37 @@ export function SettingsModal({
         </div>
 
         <form onSubmit={handleSave} className="p-5 space-y-5 max-h-[82vh] overflow-y-auto">
+          {/* Shared Cloud Backend Status Banner */}
+          {cloudStatus.cloudEnabled && cloudStatus.hasBlobStorage ? (
+            <div className="rounded-xl border border-emerald-500/35 bg-emerald-950/25 p-3.5 text-xs space-y-1">
+              <div className="flex items-center gap-1.5 font-semibold text-emerald-300">
+                <Cloud className="h-4 w-4" />
+                <span>
+                  {cloudStatus.hasSharedKey
+                    ? 'Shared Team Mode Active — API Key & PDFs Saved for Everyone'
+                    : 'Shared Cloud Storage Ready — Save Key Below for Everyone'}
+                </span>
+              </div>
+              <p className="text-[11px] text-emerald-100/80 leading-relaxed">
+                {cloudStatus.hasSharedKey
+                  ? 'A Gemini API key is stored securely on the server. Anyone who opens this URL on Mac or Android can trace schematics right away without entering a key.'
+                  : 'Paste your Gemini API key below and click "Save for Everyone" so every visitor gets Gemini Vision automatically without exposing the key in the browser.'}
+              </p>
+            </div>
+          ) : (
+            <div className="rounded-xl border border-amber-500/30 bg-amber-950/20 p-3.5 text-xs space-y-1">
+              <div className="flex items-center gap-1.5 font-semibold text-amber-300">
+                <CloudOff className="h-4 w-4" />
+                <span>Static Host Mode (Local Device Storage Only)</span>
+              </div>
+              <p className="text-[11px] text-amber-100/80 leading-relaxed">
+                {cloudStatus.cloudEnabled
+                  ? 'Connect a Vercel Blob store in your Vercel project Storage tab to enable shared API key + shared PDF uploads for everyone.'
+                  : 'To share one Gemini API key and uploaded PDFs across all visitors securely, deploy this repo on Vercel with a Blob store connected (GitHub Pages is static-only).'}
+              </p>
+            </div>
+          )}
+
           {/* Gemini API Key */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
@@ -83,8 +164,12 @@ export function SettingsModal({
                 onChange={(e) =>
                   setDraft({ ...draft, geminiApiKey: e.target.value })
                 }
-                placeholder="AIzaSy..."
-                className="w-full rounded-xl border border-slate-700 bg-slate-900 py-2.5 pl-3.5 pr-10 font-mono text-xs text-slate-100 placeholder:text-slate-600 focus:border-amber-500/70 focus:outline-none"
+                placeholder={
+                  cloudStatus.hasSharedKey
+                    ? '•••••••• (Shared server key active — paste here only to replace)'
+                    : 'AIzaSy...'
+                }
+                className="w-full rounded-xl border border-slate-700 bg-slate-900 py-2.5 pl-3.5 pr-10 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:border-amber-500/70 focus:outline-none"
               />
               <button
                 type="button"
@@ -98,10 +183,45 @@ export function SettingsModal({
                 )}
               </button>
             </div>
+
+            {cloudStatus.cloudEnabled && cloudStatus.hasBlobStorage && (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={savingShared || (!draft.geminiApiKey.trim() && !cloudStatus.hasSharedKey)}
+                  onClick={() => void handleSaveForEveryone()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-40 transition cursor-pointer"
+                >
+                  {savingShared ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Globe className="h-3.5 w-3.5" />
+                  )}
+                  <span>
+                    {draft.geminiApiKey.trim()
+                      ? 'Save API Key & Model for Everyone'
+                      : 'Save Model for Everyone'}
+                  </span>
+                </button>
+              </div>
+            )}
+
+            {sharedFeedback && (
+              <p
+                className={`text-xs rounded-lg px-3 py-2 border ${
+                  sharedFeedback.type === 'ok'
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+                    : 'border-rose-500/40 bg-rose-500/10 text-rose-200'
+                }`}
+              >
+                {sharedFeedback.msg}
+              </p>
+            )}
+
             <p className="text-[11px] leading-relaxed text-slate-400">
-              Stored only in your browser&apos;s local storage on this device. Sent
-              directly to Google&apos;s Gemini API when online. When offline, WireTrace
-              automatically falls back to the local PDF vector/rung/OCR engine.
+              {cloudStatus.cloudEnabled && cloudStatus.hasBlobStorage
+                ? 'Saving for everyone stores the key strictly on the server (never sent to visitors\u2019 browsers). When offline, WireTrace automatically falls back to the local EPLAN IEC-81346 engine.'
+                : 'Stored only in this browser\u2019s local storage. When offline, WireTrace automatically falls back to the local EPLAN IEC-81346 engine.'}
             </p>
           </div>
 

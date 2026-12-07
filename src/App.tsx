@@ -17,6 +17,17 @@ import { QueryPanel } from './components/QueryPanel';
 import { SettingsModal } from './components/SettingsModal';
 import { WireIndexPanel } from './components/WireIndexPanel';
 import {
+  deleteSharedSchematic,
+  downloadSharedSchematicPdf,
+  fetchCloudStatus,
+  fetchSharedSchematics,
+  OFFLINE_CLOUD_STATUS,
+  saveSharedCloudConfig,
+  saveSharedSchematicMeta,
+  uploadSharedSchematicPdf,
+  type SharedSchematicSummary,
+} from './lib/cloudApi';
+import {
   buildEplanIndex,
   buildEplanWireSchedule,
   extractCoverJobMetadata,
@@ -47,6 +58,7 @@ import {
 } from './lib/storage';
 import type {
   AppSettings,
+  CloudStatus,
   HighlightBox,
   SchematicProject,
   WireConnection,
@@ -79,6 +91,8 @@ function mergeWireConnections(
 
 export default function App() {
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
+  const [cloudStatus, setCloudStatus] = useState<CloudStatus>(OFFLINE_CLOUD_STATUS);
+  const [isSyncingCloud, setIsSyncingCloud] = useState(false);
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
@@ -137,7 +151,57 @@ export default function App() {
 
   const openProjectById = useCallback(async (project: SchematicProject) => {
     try {
-      const pdfBytes = await getProjectPdf(project.id);
+      let pdfBytes = await getProjectPdf(project.id);
+
+      // If this is a shared schematic not yet downloaded to this device, fetch & cache it locally for offline use!
+      if (!pdfBytes && project.isShared) {
+        setIsUploading(true);
+        setUploadStatus(`Downloading "${project.name}" from shared library…`);
+        try {
+          pdfBytes = await downloadSharedSchematicPdf(project.id);
+          const pdfDoc = await loadPdfDocument(pdfBytes);
+          const { pages, isScannedPdf } = await indexPdfDocument(
+            pdfDoc,
+            (cur, tot) => setUploadStatus(`Caching offline page ${cur} of ${tot}…`)
+          );
+          const job = project.job || extractCoverJobMetadata(pages);
+          const eplan = buildEplanIndex(pages);
+          const baseline = eplan.detected
+            ? buildEplanWireSchedule(eplan)
+            : buildInitialOfflineWireIndex(pages);
+          const mergedConnections = mergeWireConnections(
+            baseline,
+            project.cachedConnections || []
+          );
+
+          const hydrated: SchematicProject = {
+            ...project,
+            pages,
+            job,
+            eplan,
+            cachedConnections: mergedConnections,
+            isScannedPdf,
+            remoteOnly: false,
+            lastOpenedAt: Date.now(),
+          };
+
+          activePdfBytesRef.current = pdfBytes.slice(0);
+          setActivePdfDoc(pdfDoc);
+          setActiveProject(hydrated);
+          setProjects((prev) => {
+            const rest = prev.filter((p) => p.id !== hydrated.id);
+            return [hydrated, ...rest];
+          });
+          setCurrentPage(1);
+          setHighlights([]);
+          await saveProject(hydrated, pdfBytes);
+          return;
+        } finally {
+          setIsUploading(false);
+          setUploadStatus('');
+        }
+      }
+
       if (!pdfBytes) {
         console.warn('PDF bytes missing for project:', project.id);
         return;
@@ -148,6 +212,7 @@ export default function App() {
 
       const touched: SchematicProject = {
         ...project,
+        remoteOnly: false,
         lastOpenedAt: Date.now(),
       };
       setActiveProject(touched);
@@ -156,10 +221,94 @@ export default function App() {
       await saveProject(touched);
     } catch (err) {
       console.error('Failed to open saved schematic:', err);
+      alert(
+        `Could not open schematic: ${
+          err instanceof Error ? err.message : 'Check internet connection'
+        }`
+      );
     }
   }, []);
 
-  // Load saved library from IndexedDB on boot
+  const syncWithCloud = useCallback(
+    async (localList: SchematicProject[], autoOpenFirst = false) => {
+      setIsSyncingCloud(true);
+      try {
+        const status = await fetchCloudStatus();
+        setCloudStatus(status);
+
+        if (status.cloudEnabled && status.geminiModel) {
+          setSettings((prev) => {
+            if (prev.geminiModel === status.geminiModel) return prev;
+            const synced = { ...prev, geminiModel: status.geminiModel };
+            saveSettings(synced);
+            return synced;
+          });
+        }
+
+        if (!status.hasBlobStorage) return;
+
+        const remoteList: SharedSchematicSummary[] = await fetchSharedSchematics();
+        if (remoteList.length === 0) return;
+
+        const localById = new Map(localList.map((p) => [p.id, p]));
+        const merged: SchematicProject[] = [];
+
+        // Include all remote shared schematics first (merging with local IndexedDB cache when present)
+        for (const r of remoteList) {
+          const local = localById.get(r.id);
+          if (local) {
+            localById.delete(r.id);
+            const combinedConns = mergeWireConnections(
+              local.cachedConnections,
+              r.cachedConnections || []
+            );
+            merged.push({
+              ...local,
+              cachedConnections: combinedConns,
+              aiIndexedAt: r.aiIndexedAt || local.aiIndexedAt,
+              isShared: true,
+              remoteOnly: false,
+            });
+          } else {
+            merged.push({
+              id: r.id,
+              name: r.name,
+              fileName: r.fileName,
+              fileSize: r.fileSize,
+              pageCount: r.pageCount,
+              uploadedAt: r.uploadedAt,
+              lastOpenedAt: r.lastOpenedAt || r.uploadedAt,
+              job: r.job,
+              pages: [],
+              cachedConnections: r.cachedConnections || [],
+              chatHistory: [],
+              isScannedPdf: r.isScannedPdf,
+              aiIndexedAt: r.aiIndexedAt,
+              isShared: true,
+              remoteOnly: true,
+            });
+          }
+        }
+
+        // Keep any purely local schematics (e.g. uploaded while offline)
+        for (const leftover of localById.values()) {
+          merged.push(leftover);
+        }
+
+        merged.sort((a, b) => (b.lastOpenedAt || 0) - (a.lastOpenedAt || 0));
+        setProjects(merged);
+
+        if (autoOpenFirst && localList.length === 0 && merged.length > 0) {
+          await openProjectById(merged[0]);
+        }
+      } finally {
+        setIsSyncingCloud(false);
+      }
+    },
+    [openProjectById]
+  );
+
+  // Load saved library from IndexedDB on boot, then sync shared cloud library if online
   useEffect(() => {
     const boot = async () => {
       const saved = await listProjects();
@@ -167,9 +316,10 @@ export default function App() {
       if (saved.length > 0) {
         await openProjectById(saved[0]);
       }
+      await syncWithCloud(saved, true);
     };
     void boot();
-  }, [openProjectById]);
+  }, [openProjectById, syncWithCloud]);
 
   const persistProject = useCallback(
     async (updated: SchematicProject, pdfData?: ArrayBuffer) => {
@@ -186,7 +336,8 @@ export default function App() {
   const ingestPdfBuffer = async (
     buffer: ArrayBuffer,
     fileName: string,
-    displayName?: string
+    displayName?: string,
+    syncToSharedCloud = true
   ) => {
     setIsUploading(true);
     setUploadStatus('Reading PDF schematic…');
@@ -211,7 +362,7 @@ export default function App() {
           ? `${job.projectName}${job.jobNumber ? ` (${job.jobNumber})` : ''}`
           : fileName.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' '));
 
-      const newProject: SchematicProject = {
+      let newProject: SchematicProject = {
         id: `sch-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         name: cleanName,
         fileName,
@@ -225,6 +376,8 @@ export default function App() {
         cachedConnections: baselineConnections,
         chatHistory: [],
         isScannedPdf,
+        isShared: false,
+        remoteOnly: false,
       };
 
       activePdfBytesRef.current = buffer.slice(0);
@@ -232,6 +385,20 @@ export default function App() {
       setCurrentPage(1);
       setHighlights([]);
       await persistProject(newProject, buffer);
+
+      // Upload PDF + metadata to shared cloud storage so everyone visiting the URL sees it!
+      if (syncToSharedCloud && isOnline && cloudStatus.hasBlobStorage) {
+        setUploadStatus('Syncing PDF to shared library for everyone…');
+        try {
+          await uploadSharedSchematicPdf(newProject.id, buffer);
+          newProject = { ...newProject, isShared: true };
+          await saveSharedSchematicMeta(newProject);
+          await persistProject(newProject);
+        } catch (cloudErr) {
+          console.warn('Shared cloud upload failed (kept locally):', cloudErr);
+        }
+      }
+
       setLibraryOpen(false);
     } catch (err) {
       console.error('Failed to ingest PDF:', err);
@@ -250,7 +417,7 @@ export default function App() {
     const reader = new FileReader();
     reader.onload = () => {
       if (reader.result instanceof ArrayBuffer) {
-        void ingestPdfBuffer(reader.result, file.name);
+        void ingestPdfBuffer(reader.result, file.name, undefined, true);
       }
     };
     reader.readAsArrayBuffer(file);
@@ -261,12 +428,19 @@ export default function App() {
     void ingestPdfBuffer(
       sampleBuf,
       'Screening-Line-EPLAN-Sample.pdf',
-      'SCREENING LINE (231221-1-RS63 Sample)'
+      'SCREENING LINE (231221-1-RS63 Sample)',
+      false
     );
   };
 
   const handleDeleteProject = async (id: string) => {
+    const target = projects.find((p) => p.id === id);
     await deleteProject(id);
+    if (target?.isShared && isOnline && cloudStatus.hasBlobStorage) {
+      void deleteSharedSchematic(id).catch((err) =>
+        console.warn('Failed to delete shared schematic:', err)
+      );
+    }
     const remaining = projects.filter((p) => p.id !== id);
     setProjects(remaining);
     if (activeProject?.id === id) {
@@ -294,10 +468,12 @@ export default function App() {
         pdfData: activePdfBytesRef.current,
         question,
         settings,
+        useSharedKey: cloudStatus.hasSharedKey,
         onStatus: setTraceStatus,
       });
 
       let updatedConnections = activeProject.cachedConnections;
+      let connectionsChanged = false;
       if (
         settings.autoCacheAiResults &&
         answer.engine === 'gemini' &&
@@ -307,6 +483,7 @@ export default function App() {
           activeProject.cachedConnections,
           answer.connections
         );
+        connectionsChanged = true;
       }
 
       const updated: SchematicProject = {
@@ -317,6 +494,10 @@ export default function App() {
       };
 
       await persistProject(updated);
+
+      if (connectionsChanged && updated.isShared && isOnline && cloudStatus.hasBlobStorage) {
+        void saveSharedSchematicMeta(updated).catch(() => undefined);
+      }
 
       if (answer.highlights.length > 0) {
         setHighlights(answer.highlights);
@@ -372,6 +553,7 @@ export default function App() {
         pdfDoc: activePdfDoc,
         pdfData: activePdfBytesRef.current,
         settings,
+        useSharedKey: cloudStatus.hasSharedKey,
         onStatus: setPreIndexStatus,
       });
 
@@ -385,6 +567,10 @@ export default function App() {
         aiIndexedAt: Date.now(),
       };
       await persistProject(updated);
+
+      if (updated.isShared && isOnline && cloudStatus.hasBlobStorage) {
+        void saveSharedSchematicMeta(updated).catch(() => undefined);
+      }
     } catch (err) {
       alert(err instanceof Error ? err.message : 'Gemini pre-indexing failed.');
     } finally {
@@ -460,6 +646,22 @@ export default function App() {
     saveSettings(next);
   };
 
+  const handleSaveSharedConfig = async (params: {
+    geminiApiKey?: string;
+    geminiModel: string;
+    clearKey?: boolean;
+  }) => {
+    const res = await saveSharedCloudConfig(params);
+    if (res.ok) {
+      setCloudStatus((prev) => ({
+        ...prev,
+        hasSharedKey: res.hasSharedKey,
+        geminiModel: res.geminiModel,
+      }));
+    }
+    return { ok: res.ok, error: res.error };
+  };
+
   const handleToggleForceOffline = () => {
     const next = { ...settings, forceOffline: !settings.forceOffline };
     handleSaveSettings(next);
@@ -488,6 +690,7 @@ export default function App() {
         project={activeProject}
         projectCount={projects.length}
         isOnline={isOnline}
+        cloudStatus={cloudStatus}
         settings={settings}
         canInstallPwa={!!installPrompt}
         onInstallPwa={() => void handleInstallPwa()}
@@ -678,7 +881,10 @@ export default function App() {
                 <WireIndexPanel
                   project={activeProject}
                   isOnline={isOnline}
-                  hasApiKey={settings.geminiApiKey.trim().length > 0}
+                  hasApiKey={
+                    cloudStatus.hasSharedKey ||
+                    settings.geminiApiKey.trim().length > 0
+                  }
                   isPreIndexing={isPreIndexing}
                   preIndexStatus={preIndexStatus}
                   onPreIndexWithGemini={() => void handlePreIndexWithGemini()}
@@ -735,11 +941,14 @@ export default function App() {
         open={libraryOpen}
         projects={projects}
         activeProjectId={activeProject?.id || null}
+        cloudStatus={cloudStatus}
         isUploading={isUploading}
         uploadStatus={uploadStatus}
+        isSyncingCloud={isSyncingCloud}
         onClose={() => setLibraryOpen(false)}
         onUploadFile={handleUploadFile}
         onLoadSample={handleLoadSample}
+        onRefreshCloud={() => void syncWithCloud(projects, false)}
         onSelectProject={(id) => {
           const found = projects.find((p) => p.id === id);
           if (found) void openProjectById(found);
@@ -750,7 +959,9 @@ export default function App() {
       <SettingsModal
         open={settingsOpen}
         settings={settings}
-        onSave={handleSaveSettings}
+        cloudStatus={cloudStatus}
+        onSaveLocal={handleSaveSettings}
+        onSaveShared={handleSaveSharedConfig}
         onClose={() => setSettingsOpen(false)}
       />
     </div>
