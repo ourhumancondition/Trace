@@ -90,14 +90,16 @@ export function Header({
       <div className="flex items-center gap-1.5 sm:gap-2">
         {/* Live Engine Pill */}
         <button
-          onClick={usingGemini ? onToggleForceOffline : onOpenSettings}
+          onClick={
+            isOnline && hasKey ? onToggleForceOffline : onOpenSettings
+          }
           title={
             usingGemini
-              ? 'Online with Gemini Vision — click to switch to offline mode'
+              ? 'Online with Gemini Vision — tap to switch to offline mode'
               : !isOnline
               ? 'No internet — using local offline tracer'
-              : settings.forceOffline
-              ? 'Offline mode forced — click to configure'
+              : settings.forceOffline && hasKey
+              ? 'Offline mode enabled — tap to go back online with Gemini'
               : 'Add Gemini API key for Vision AI (currently using local offline tracer)'
           }
           className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
@@ -121,7 +123,7 @@ export function Header({
                 {!isOnline
                   ? 'Offline Fallback'
                   : settings.forceOffline
-                  ? 'Offline (Manual)'
+                  ? 'Offline (Tap for Online)'
                   : 'Offline Mode (No Key)'}
               </span>
               <span className="sm:hidden">Offline</span>
@@ -129,25 +131,30 @@ export function Header({
           )}
         </button>
 
-        {/* Quick Force-Offline Toggle */}
+        {/* Quick Online / Offline Toggle (visible on both mobile & desktop) */}
         {isOnline && hasKey && (
           <button
             onClick={onToggleForceOffline}
             title={
               settings.forceOffline
                 ? 'Return to Online Gemini Vision'
-                : 'Test Offline Fallback Mode'
+                : 'Switch to Offline Mode'
             }
-            className={`hidden md:flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs transition cursor-pointer ${
+            aria-label={
               settings.forceOffline
-                ? 'border-amber-500/50 bg-amber-500/15 text-amber-200'
+                ? 'Return to Online Gemini Vision'
+                : 'Switch to Offline Mode'
+            }
+            className={`flex items-center gap-1 rounded-lg border p-1.5 sm:px-2 text-xs transition cursor-pointer ${
+              settings.forceOffline
+                ? 'border-amber-500/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
                 : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200 hover:border-slate-700'
             }`}
           >
             {settings.forceOffline ? (
-              <WifiOff className="h-3.5 w-3.5" />
+              <WifiOff className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
             ) : (
-              <Wifi className="h-3.5 w-3.5" />
+              <Wifi className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
             )}
           </button>
         )}
